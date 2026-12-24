@@ -75,6 +75,10 @@ class BusinessConfig {
     required this.pricesIncludeVat,
     required this.invoiceCode,
     required this.receiptFooter,
+    this.sellerPhone = '0769084080',
+    this.tagline = 'Supermarket & Grocery',
+    this.address = 'Main Street, Colombo',
+    this.vatRegNo = '114000000-7000',
   });
 
   final String id;
@@ -84,16 +88,50 @@ class BusinessConfig {
   final bool pricesIncludeVat;
   final String invoiceCode;
   final String receiptFooter;
+  final String sellerPhone;
+  final String tagline;
+  final String address;
+  final String vatRegNo;
+
+  BusinessConfig copyWith({
+    String? name,
+    String? sellerPhone,
+    String? tagline,
+    String? address,
+    String? vatRegNo,
+  }) {
+    return BusinessConfig(
+      id: id,
+      name: name ?? this.name,
+      vatRegistered: vatRegistered,
+      vatRateBps: vatRateBps,
+      pricesIncludeVat: pricesIncludeVat,
+      invoiceCode: invoiceCode,
+      receiptFooter: receiptFooter,
+      sellerPhone: sellerPhone ?? this.sellerPhone,
+      tagline: tagline ?? this.tagline,
+      address: address ?? this.address,
+      vatRegNo: vatRegNo ?? this.vatRegNo,
+    );
+  }
 
   factory BusinessConfig.fromJson(Map<String, dynamic> json) {
+    final rawPhone =
+        (json['seller_phone'] ?? json['phone'])?.toString().trim() ?? '';
+    final rawAddress = json['address']?.toString().trim() ?? '';
+    final rawVatNo =
+        (json['vat_reg_no'] ?? json['tin'])?.toString().trim() ?? '';
     return BusinessConfig(
       id: json['id']?.toString() ?? '',
-      name: json['name']?.toString() ?? 'Ventreo Business',
+      name: json['name']?.toString() ?? 'Ventreo Supermarket',
       vatRegistered: _asBool(json['vat_registered']),
       vatRateBps: _asInt(json['vat_rate_bps']),
       pricesIncludeVat: _asBool(json['prices_include_vat']),
       invoiceCode: json['invoice_code']?.toString() ?? '',
       receiptFooter: json['receipt_footer']?.toString() ?? '',
+      sellerPhone: rawPhone.isNotEmpty ? rawPhone : '0769084080',
+      address: rawAddress.isNotEmpty ? rawAddress : 'Main Street, Colombo',
+      vatRegNo: rawVatNo.isNotEmpty ? rawVatNo : '114000000-7000',
     );
   }
 }
@@ -123,6 +161,7 @@ class Item {
     required this.stockQty,
     required this.reorderLevel,
     required this.taxable,
+    this.imageUrl = '',
   });
 
   final String id;
@@ -136,8 +175,39 @@ class Item {
   final double stockQty;
   final double reorderLevel;
   final bool taxable;
+  final String imageUrl;
 
   bool get isLowStock => stockQty <= reorderLevel;
+
+  Item copyWith({
+    String? id,
+    String? name,
+    int? price,
+    int? cost,
+    String? barcode,
+    String? sku,
+    String? category,
+    String? unit,
+    double? stockQty,
+    double? reorderLevel,
+    bool? taxable,
+    String? imageUrl,
+  }) {
+    return Item(
+      id: id ?? this.id,
+      name: name ?? this.name,
+      price: price ?? this.price,
+      cost: cost ?? this.cost,
+      barcode: barcode ?? this.barcode,
+      sku: sku ?? this.sku,
+      category: category ?? this.category,
+      unit: unit ?? this.unit,
+      stockQty: stockQty ?? this.stockQty,
+      reorderLevel: reorderLevel ?? this.reorderLevel,
+      taxable: taxable ?? this.taxable,
+      imageUrl: imageUrl ?? this.imageUrl,
+    );
+  }
 
   factory Item.fromJson(Map<String, dynamic> json) {
     return Item(
@@ -152,6 +222,7 @@ class Item {
       stockQty: _asDouble(json['stock_qty'] ?? json['stock'] ?? 0),
       reorderLevel: _asDouble(json['reorder_level']),
       taxable: json['taxable'] == null ? true : _asBool(json['taxable']),
+      imageUrl: json['image_url']?.toString() ?? '',
     );
   }
 }

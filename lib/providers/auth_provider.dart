@@ -86,6 +86,7 @@ class AuthNotifier extends Notifier<AuthState> {
     pricesIncludeVat: true,
     invoiceCode: 'INV',
     receiptFooter: 'Thank you for shopping with us!',
+    sellerPhone: SecureStorageService.defaultSellerPhone,
   );
 
   @override
@@ -108,12 +109,13 @@ class AuthNotifier extends Notifier<AuthState> {
     final token = await _storage.getToken();
 
     if (token == null || token.isEmpty) {
+      final biz = await _storage.applySavedReceiptProfile(_previewBusiness);
       // Bypass login screen and open directly into the system preview.
       state = AuthState(
         status: AuthStatus.authenticated,
         baseUrl: baseUrl,
         user: _previewUser,
-        business: _previewBusiness,
+        business: biz,
         isDemo: true,
       );
       return;
@@ -121,23 +123,56 @@ class AuthNotifier extends Notifier<AuthState> {
 
     try {
       final me = await _api.getMe();
+      final biz = await _storage.applySavedReceiptProfile(me.business);
       state = AuthState(
         status: AuthStatus.authenticated,
         baseUrl: baseUrl,
         user: me.user,
-        business: me.business,
+        business: biz,
         isDemo: false,
       );
     } catch (_) {
       await _storage.clearToken();
+      final biz = await _storage.applySavedReceiptProfile(_previewBusiness);
       state = AuthState(
         status: AuthStatus.authenticated,
         baseUrl: baseUrl,
         user: _previewUser,
-        business: _previewBusiness,
+        business: biz,
         isDemo: true,
       );
     }
+  }
+
+  Future<void> updateReceiptProfile({
+    required String name,
+    required String tagline,
+    required String address,
+    required String sellerPhone,
+    required String vatRegNo,
+  }) async {
+    final currentBiz = state.business;
+    if (currentBiz == null) return;
+    final cleanPhone = sellerPhone.trim().isEmpty
+        ? SecureStorageService.defaultSellerPhone
+        : sellerPhone.trim();
+    final cleanName = name.trim().isEmpty ? currentBiz.name : name.trim();
+    await _storage.saveReceiptProfile(
+      name: cleanName,
+      tagline: tagline.trim(),
+      address: address.trim(),
+      sellerPhone: cleanPhone,
+      vatRegNo: vatRegNo.trim(),
+    );
+    state = state.copyWith(
+      business: currentBiz.copyWith(
+        name: cleanName,
+        tagline: tagline.trim(),
+        address: address.trim(),
+        sellerPhone: cleanPhone,
+        vatRegNo: vatRegNo.trim(),
+      ),
+    );
   }
 
   Future<bool> login({
@@ -156,12 +191,13 @@ class AuthNotifier extends Notifier<AuthState> {
 
     try {
       final session = await _api.login(email: email, password: password);
+      final biz = await _storage.applySavedReceiptProfile(session.business);
       await _storage.saveToken(session.token);
       state = AuthState(
         status: AuthStatus.authenticated,
         baseUrl: normalizedUrl,
         user: session.user,
-        business: session.business,
+        business: biz,
       );
       return true;
     } on ApiException catch (e) {

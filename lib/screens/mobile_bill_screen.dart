@@ -1,18 +1,18 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:intl/intl.dart';
-import 'package:url_launcher/url_launcher.dart';
 
 import '../core/api_client.dart';
 import '../core/models.dart';
 import '../core/money.dart';
 import '../core/printer_service.dart';
+import '../core/receipt_pdf_service.dart';
 import '../providers/auth_provider.dart';
 import '../providers/cart_provider.dart';
 import '../providers/items_provider.dart';
 import '../widgets/barcode_scanner_sheet.dart';
 import '../widgets/bluetooth_printer_sheet.dart';
+import '../widgets/product_widgets.dart';
 import '../widgets/ui_kit.dart';
 import '../core/app_theme.dart';
 
@@ -27,6 +27,7 @@ class _MobileBillScreenState extends ConsumerState<MobileBillScreen> {
   final TextEditingController _searchController = TextEditingController();
   bool _scanBusy = false;
   String? _category;
+  bool _gridView = true;
 
   @override
   void dispose() {
@@ -287,9 +288,11 @@ class _MobileBillScreenState extends ConsumerState<MobileBillScreen> {
     Customer? customer,
   ) async {
     final sale = completed.sale;
-    final business = ref.read(authProvider).business!;
+    final auth = ref.read(authProvider);
+    final business = auth.business!;
+    final cashierName = auth.user?.name ?? 'Cashier';
     final phoneCtrl = TextEditingController(text: customer?.phone ?? '');
-    final timestamp = DateFormat('yyyy-MM-dd HH:mm').format(DateTime.now());
+    bool pdfBusy = false;
 
     // Show immediate stock-decrement / low-stock notification banner.
     final stockSummary = completed.lines
@@ -308,165 +311,268 @@ class _MobileBillScreenState extends ConsumerState<MobileBillScreen> {
       context: context,
       barrierDismissible: false,
       builder: (ctx) {
-        return Consumer(
-          builder: (ctx, dialogRef, _) {
-            final printer = dialogRef.watch(printerProvider);
-            return AlertDialog(
-              icon: const Icon(
-                Icons.check_circle,
-                color: Color(0xFF10B981),
-                size: 44,
-              ),
-              title: const Text('Sale Completed'),
-              content: SingleChildScrollView(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Container(
-                      width: double.infinity,
-                      margin: const EdgeInsets.only(bottom: 12),
-                      padding: const EdgeInsets.all(10),
-                      decoration: BoxDecoration(
-                        color: completed.lowStockItems.isNotEmpty
-                            ? Theme.of(ctx).colorScheme.errorContainer
-                            : const Color(0xFF10B981).withValues(alpha: 0.12),
-                        borderRadius: BorderRadius.circular(8),
-                      ),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            'Stock decreased: $stockSummary',
-                            style: const TextStyle(
-                              fontSize: 12,
-                              fontWeight: FontWeight.w600,
-                            ),
+        return StatefulBuilder(
+          builder: (ctx, setDialogState) {
+            return Consumer(
+              builder: (ctx, dialogRef, _) {
+                final printer = dialogRef.watch(printerProvider);
+                return AlertDialog(
+                  icon: const Icon(
+                    Icons.check_circle,
+                    color: Color(0xFF10B981),
+                    size: 44,
+                  ),
+                  title: const Text('Sale Completed'),
+                  content: SingleChildScrollView(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Container(
+                          width: double.infinity,
+                          margin: const EdgeInsets.only(bottom: 12),
+                          padding: const EdgeInsets.all(10),
+                          decoration: BoxDecoration(
+                            color: completed.lowStockItems.isNotEmpty
+                                ? Theme.of(ctx).colorScheme.errorContainer
+                                : const Color(0xFF10B981)
+                                    .withValues(alpha: 0.12),
+                            borderRadius: BorderRadius.circular(8),
                           ),
-                          if (completed.lowStockItems.isNotEmpty) ...[
-                            const SizedBox(height: 4),
-                            Text(
-                              'Low stock: ${completed.lowStockItems.map((i) => '${i.name} (${QtyHelper.format(i.stockQty)} ${i.unit})').join(', ')}',
-                              style: TextStyle(
-                                fontSize: 12,
-                                fontWeight: FontWeight.w700,
-                                color: Theme.of(ctx).colorScheme.error,
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                'Stock decreased: $stockSummary',
+                                style: const TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                              if (completed.lowStockItems.isNotEmpty) ...[
+                                const SizedBox(height: 4),
+                                Text(
+                                  'Low stock: ${completed.lowStockItems.map((i) => '${i.name} (${QtyHelper.format(i.stockQty)} ${i.unit})').join(', ')}',
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w700,
+                                    color: Theme.of(ctx).colorScheme.error,
+                                  ),
+                                ),
+                              ],
+                            ],
+                          ),
+                        ),
+                        _ReceiptRow('Bill No', sale.receiptNo),
+                        if (sale.taxInvoiceNo != null &&
+                            sale.taxInvoiceNo!.isNotEmpty)
+                          _ReceiptRow('Tax Invoice', sale.taxInvoiceNo!),
+                        _ReceiptRow(
+                          'Gross Total',
+                          Money.format(completed.grossSubtotalCents),
+                        ),
+                        if (completed.totalDiscountCents > 0)
+                          _ReceiptRow(
+                            'Discount',
+                            '-${Money.format(completed.totalDiscountCents)}',
+                          ),
+                        _ReceiptRow(
+                          'Net Total',
+                          Money.format(sale.total),
+                          bold: true,
+                        ),
+                        if (sale.vatTotal > 0)
+                          _ReceiptRow(
+                              'VAT Included', Money.format(sale.vatTotal)),
+                        _ReceiptRow('Paid', Money.format(sale.received)),
+                        if (sale.changeGiven > 0)
+                          _ReceiptRow(
+                              'Balance', Money.format(sale.changeGiven)),
+                        if (sale.credit > 0)
+                          _ReceiptRow('Credit', Money.format(sale.credit)),
+                        const SizedBox(height: 14),
+                        Row(
+                          children: [
+                            const Icon(
+                              Icons.verified_user_outlined,
+                              size: 15,
+                              color: Color(0xFF10B981),
+                            ),
+                            const SizedBox(width: 6),
+                            Expanded(
+                              child: Text(
+                                'Seller WhatsApp: ${business.sellerPhone}',
+                                style: const TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w600,
+                                  color: Color(0xFF0F766E),
+                                ),
                               ),
                             ),
                           ],
-                        ],
-                      ),
+                        ),
+                        const SizedBox(height: 8),
+                        TextField(
+                          controller: phoneCtrl,
+                          keyboardType: TextInputType.phone,
+                          decoration: const InputDecoration(
+                            labelText: 'Customer WhatsApp (077... or 94...)',
+                            isDense: true,
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+                        SizedBox(
+                          width: double.infinity,
+                          child: FilledButton.icon(
+                            style: FilledButton.styleFrom(
+                              backgroundColor: const Color(0xFF10B981),
+                              foregroundColor: Colors.white,
+                            ),
+                            onPressed: pdfBusy
+                                ? null
+                                : () async {
+                                    final raw = phoneCtrl.text.trim();
+                                    final normalized = raw.isEmpty
+                                        ? null
+                                        : normalizeSriLankaPhoneForWhatsApp(
+                                            raw,
+                                          );
+                                    if (raw.isNotEmpty && normalized == null) {
+                                      _showSnack(
+                                        'Enter a valid Sri Lankan phone number.',
+                                        isError: true,
+                                      );
+                                      return;
+                                    }
+                                    setDialogState(() => pdfBusy = true);
+                                    try {
+                                      await ReceiptPdfService
+                                          .sendPdfToWhatsApp(
+                                        business: business,
+                                        completed: completed,
+                                        cashierName: cashierName,
+                                        normalizedCustomerPhone: normalized,
+                                        customer: customer,
+                                      );
+                                    } catch (e) {
+                                      _showSnack(
+                                        'Failed to share PDF: $e',
+                                        isError: true,
+                                      );
+                                    } finally {
+                                      if (ctx.mounted) {
+                                        setDialogState(() => pdfBusy = false);
+                                      }
+                                    }
+                                  },
+                            icon: pdfBusy
+                                ? const SizedBox(
+                                    width: 16,
+                                    height: 16,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                      color: Colors.white,
+                                    ),
+                                  )
+                                : const Icon(Icons.picture_as_pdf_rounded),
+                            label: const Text('Send PDF via WhatsApp'),
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: OutlinedButton.icon(
+                                onPressed: pdfBusy
+                                    ? null
+                                    : () async {
+                                        setDialogState(() => pdfBusy = true);
+                                        try {
+                                          await ReceiptPdfService.sharePdf(
+                                            business: business,
+                                            completed: completed,
+                                            cashierName: cashierName,
+                                            customer: customer,
+                                          );
+                                        } catch (e) {
+                                          _showSnack(
+                                            'Could not generate PDF: $e',
+                                            isError: true,
+                                          );
+                                        } finally {
+                                          if (ctx.mounted) {
+                                            setDialogState(
+                                                () => pdfBusy = false);
+                                          }
+                                        }
+                                      },
+                                icon: const Icon(Icons.download_rounded,
+                                    size: 18),
+                                label: const Text('Save / PDF'),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: OutlinedButton.icon(
+                                onPressed: printer.isPrinting
+                                    ? null
+                                    : () async {
+                                        if (!printer.isConnected) {
+                                          final connected =
+                                              await showBluetoothPrinterSheet(
+                                                  ctx);
+                                          if (connected != true ||
+                                              !ctx.mounted) {
+                                            return;
+                                          }
+                                        }
+                                        final ok = await dialogRef
+                                            .read(printerProvider.notifier)
+                                            .printSaleReceipt(
+                                              business: business,
+                                              sale: sale,
+                                              lines: completed.lines,
+                                              customer: customer,
+                                            );
+                                        if (!mounted) return;
+                                        if (ok) {
+                                          _showSnack(
+                                            'Receipt sent to Bluetooth printer.',
+                                          );
+                                        } else {
+                                          final err = dialogRef
+                                                  .read(printerProvider)
+                                                  .error ??
+                                              'Failed to print receipt.';
+                                          _showSnack(err, isError: true);
+                                        }
+                                      },
+                                icon: printer.isPrinting
+                                    ? const SizedBox(
+                                        width: 16,
+                                        height: 16,
+                                        child: CircularProgressIndicator(
+                                            strokeWidth: 2),
+                                      )
+                                    : const Icon(Icons.print_rounded, size: 18),
+                                label: Text(
+                                  printer.isConnected ? 'Print' : 'Printer',
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
                     ),
-                    _ReceiptRow('Receipt No', sale.receiptNo),
-                    if (sale.taxInvoiceNo != null &&
-                        sale.taxInvoiceNo!.isNotEmpty)
-                      _ReceiptRow('Tax Invoice', sale.taxInvoiceNo!),
-                    _ReceiptRow('Total', Money.format(sale.total)),
-                    if (sale.vatTotal > 0)
-                      _ReceiptRow('VAT Included', Money.format(sale.vatTotal)),
-                    _ReceiptRow('Received', Money.format(sale.received)),
-                    if (sale.changeGiven > 0)
-                      _ReceiptRow('Change', Money.format(sale.changeGiven)),
-                    if (sale.credit > 0)
-                      _ReceiptRow('Credit', Money.format(sale.credit)),
-                    const SizedBox(height: 14),
-                    TextField(
-                      controller: phoneCtrl,
-                      keyboardType: TextInputType.phone,
-                      decoration: const InputDecoration(
-                        labelText: 'Customer WhatsApp (077... or 94...)',
-                        isDense: true,
-                      ),
+                  ),
+                  actions: [
+                    FilledButton(
+                      onPressed: () => Navigator.of(ctx).pop(),
+                      child: const Text('Done'),
                     ),
                   ],
-                ),
-              ),
-              actions: [
-                OutlinedButton.icon(
-                  onPressed: printer.isPrinting
-                      ? null
-                      : () async {
-                          if (!printer.isConnected) {
-                            final connected =
-                                await showBluetoothPrinterSheet(ctx);
-                            if (connected != true || !ctx.mounted) return;
-                          }
-                          final ok = await dialogRef
-                              .read(printerProvider.notifier)
-                              .printSaleReceipt(
-                                business: business,
-                                sale: sale,
-                                lines: completed.lines,
-                                customer: customer,
-                              );
-                          if (!mounted) return;
-                          if (ok) {
-                            _showSnack('Receipt sent to Bluetooth printer.');
-                          } else {
-                            final err =
-                                dialogRef.read(printerProvider).error ??
-                                    'Failed to print receipt.';
-                            _showSnack(err, isError: true);
-                          }
-                        },
-                  icon: printer.isPrinting
-                      ? const SizedBox(
-                          width: 16,
-                          height: 16,
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        )
-                      : const Icon(Icons.print),
-                  label: Text(
-                    printer.isConnected ? 'Print Bill' : 'Connect & Print',
-                  ),
-                ),
-                OutlinedButton.icon(
-                  onPressed: () async {
-                    final normalized =
-                        normalizeSriLankaPhoneForWhatsApp(phoneCtrl.text);
-                    if (normalized == null) {
-                      _showSnack('Enter a valid Sri Lankan phone number.',
-                          isError: true);
-                      return;
-                    }
-                    final lines = <String>[
-                      '*${business.name}*',
-                      'Receipt: ${sale.receiptNo}',
-                      if (sale.taxInvoiceNo != null &&
-                          sale.taxInvoiceNo!.isNotEmpty)
-                        'Tax Invoice: ${sale.taxInvoiceNo}',
-                      'Date: $timestamp',
-                      'Total: ${Money.format(sale.total)}',
-                      if (sale.vatTotal > 0)
-                        'VAT: ${Money.format(sale.vatTotal)}',
-                      'Paid: ${Money.format(sale.received)}',
-                      if (sale.changeGiven > 0)
-                        'Change: ${Money.format(sale.changeGiven)}',
-                      if (sale.credit > 0)
-                        'Credit: ${Money.format(sale.credit)}',
-                      if (business.receiptFooter.isNotEmpty)
-                        business.receiptFooter,
-                    ].join('\n');
-
-                    final uri = Uri.parse(
-                      'https://wa.me/$normalized?text=${Uri.encodeComponent(lines)}',
-                    );
-                    final launched = await launchUrl(
-                      uri,
-                      mode: LaunchMode.externalApplication,
-                    );
-                    if (!launched && mounted) {
-                      _showSnack('Could not open WhatsApp.', isError: true);
-                    }
-                  },
-                  icon: const Icon(Icons.share),
-                  label: const Text('WhatsApp'),
-                ),
-                FilledButton(
-                  onPressed: () => Navigator.of(ctx).pop(),
-                  child: const Text('Done'),
-                ),
-              ],
+                );
+              },
             );
           },
         );
@@ -496,11 +602,67 @@ class _MobileBillScreenState extends ConsumerState<MobileBillScreen> {
           item.sku.toLowerCase().contains(query);
       return matchesCategory && matchesQuery;
     }).toList();
+    final cartQty = {for (final l in cart.lines) l.item.id: l.qty};
+
+    void addToCart(Item item) {
+      HapticFeedback.selectionClick();
+      ref.read(cartProvider.notifier).addItem(item);
+    }
+
+    Widget body;
+    if (itemsState.isLoading && itemsState.items.isEmpty) {
+      body = const Center(child: CircularProgressIndicator());
+    } else if (filtered.isEmpty) {
+      body = ListView(
+        children: const [
+          SizedBox(height: 40),
+          EmptyState(
+            icon: Icons.search_off_rounded,
+            title: 'No items match',
+            subtitle: 'Try another search or category.',
+          ),
+        ],
+      );
+    } else if (_gridView) {
+      body = GridView.builder(
+        padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
+        gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+          crossAxisCount: 2,
+          mainAxisSpacing: 14,
+          crossAxisSpacing: 14,
+          mainAxisExtent: 272,
+        ),
+        itemCount: filtered.length,
+        itemBuilder: (context, index) {
+          final item = filtered[index];
+          return ProductGridCard(
+            item: item,
+            cartQty: cartQty[item.id],
+            onAdd: () => addToCart(item),
+          );
+        },
+      );
+    } else {
+      body = ListView.separated(
+        padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
+        itemCount: filtered.length,
+        separatorBuilder: (_, _) => const SizedBox(height: 10),
+        itemBuilder: (context, index) {
+          final item = filtered[index];
+          return ItemCard(
+            item: item,
+            cartQty: cartQty[item.id],
+            showAddHint: true,
+            onTap: () => addToCart(item),
+          );
+        },
+      );
+    }
 
     return Column(
       children: [
         Padding(
-          padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
+          padding: const EdgeInsets.fromLTRB(16, 4, 16, 14),
           child: Row(
             children: [
               Expanded(
@@ -510,11 +672,12 @@ class _MobileBillScreenState extends ConsumerState<MobileBillScreen> {
                   onChanged: (_) => setState(() {}),
                 ),
               ),
-              const SizedBox(width: 10),
+              const SizedBox(width: 12),
               GradientIconButton(
                 icon: Icons.qr_code_scanner_rounded,
                 tooltip: 'Scan to bill',
                 busy: _scanBusy,
+                size: 54,
                 onPressed: _scanToCart,
               ),
             ],
@@ -522,10 +685,10 @@ class _MobileBillScreenState extends ConsumerState<MobileBillScreen> {
         ),
         if (categories.isNotEmpty)
           SizedBox(
-            height: 38,
+            height: 46,
             child: ListView(
               scrollDirection: Axis.horizontal,
-              padding: const EdgeInsets.symmetric(horizontal: 16),
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 6),
               children: [
                 PillChip(
                   label: 'All',
@@ -535,48 +698,43 @@ class _MobileBillScreenState extends ConsumerState<MobileBillScreen> {
                 for (final c in categories)
                   PillChip(
                     label: c,
+                    icon: categoryIcon(c),
                     selected: _category == c,
                     onTap: () => setState(() => _category = c),
                   ),
               ],
             ),
           ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(18, 10, 16, 10),
+          child: Row(
+            children: [
+              const Text(
+                'Products',
+                style: TextStyle(
+                  fontSize: 21,
+                  fontWeight: FontWeight.w800,
+                  color: AppColors.ink,
+                  letterSpacing: -0.3,
+                ),
+              ),
+              const Spacer(),
+              Text(
+                '${filtered.length} items',
+                style: const TextStyle(color: AppColors.muted, fontSize: 13.5),
+              ),
+              const SizedBox(width: 10),
+              ViewToggle(
+                isGrid: _gridView,
+                onChanged: (v) => setState(() => _gridView = v),
+              ),
+            ],
+          ),
+        ),
         Expanded(
           child: RefreshIndicator(
             onRefresh: () => ref.read(itemsProvider.notifier).loadItems(),
-            child: itemsState.isLoading && itemsState.items.isEmpty
-                ? const Center(child: CircularProgressIndicator())
-                : filtered.isEmpty
-                    ? ListView(
-                        children: const [
-                          SizedBox(height: 40),
-                          EmptyState(
-                            icon: Icons.search_off_rounded,
-                            title: 'No items match',
-                            subtitle: 'Try another search or category.',
-                          ),
-                        ],
-                      )
-                    : ListView.separated(
-                        padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
-                        itemCount: filtered.length,
-                        separatorBuilder: (_, _) => const SizedBox(height: 10),
-                        itemBuilder: (context, index) {
-                          final item = filtered[index];
-                          final inCart = cart.lines
-                              .where((l) => l.item.id == item.id)
-                              .firstOrNull;
-                          return ItemCard(
-                            item: item,
-                            cartQty: inCart?.qty,
-                            showAddHint: true,
-                            onTap: () {
-                              HapticFeedback.selectionClick();
-                              ref.read(cartProvider.notifier).addItem(item);
-                            },
-                          );
-                        },
-                      ),
+            child: body,
           ),
         ),
         AnimatedSwitcher(
@@ -587,17 +745,13 @@ class _MobileBillScreenState extends ConsumerState<MobileBillScreen> {
           ),
           child: cart.isEmpty
               ? const SizedBox.shrink()
-              : SafeArea(
+              : Padding(
                   key: const ValueKey('cart-bar'),
-                  top: false,
-                  child: Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
-                    child: _CartBar(
-                      itemCount: cart.lines.length,
-                      customerName: cart.customer?.name,
-                      totalCents: totals.totalCents,
-                      onTap: _openCartAndCheckoutSheet,
-                    ),
+                  padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
+                  child: _CartBar(
+                    itemCount: cart.lines.length,
+                    totalCents: totals.totalCents,
+                    onTap: _openCartAndCheckoutSheet,
                   ),
                 ),
         ),
@@ -609,13 +763,11 @@ class _MobileBillScreenState extends ConsumerState<MobileBillScreen> {
 class _CartBar extends StatelessWidget {
   const _CartBar({
     required this.itemCount,
-    required this.customerName,
     required this.totalCents,
     required this.onTap,
   });
 
   final int itemCount;
-  final String? customerName;
   final int totalCents;
   final VoidCallback onTap;
 
@@ -639,42 +791,33 @@ class _CartBar extends StatelessWidget {
           borderRadius: BorderRadius.circular(22),
           onTap: onTap,
           child: Padding(
-            padding: const EdgeInsets.fromLTRB(14, 12, 12, 12),
+            padding: const EdgeInsets.fromLTRB(18, 14, 12, 14),
             child: Row(
               children: [
                 Stack(
                   clipBehavior: Clip.none,
                   children: [
-                    Container(
-                      width: 46,
-                      height: 46,
-                      decoration: BoxDecoration(
-                        color: Colors.white.withValues(alpha: 0.18),
-                        borderRadius: BorderRadius.circular(14),
-                      ),
-                      child: const Icon(
-                        Icons.shopping_bag_rounded,
-                        color: Colors.white,
-                      ),
+                    const Icon(
+                      Icons.shopping_cart_outlined,
+                      color: Colors.white,
+                      size: 34,
                     ),
                     Positioned(
-                      right: -6,
-                      top: -6,
+                      right: -9,
+                      top: -9,
                       child: Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 6,
-                          vertical: 2,
-                        ),
-                        decoration: BoxDecoration(
-                          color: AppColors.warning,
-                          borderRadius: BorderRadius.circular(10),
-                          border: Border.all(color: Colors.white, width: 1.5),
+                        width: 22,
+                        height: 22,
+                        alignment: Alignment.center,
+                        decoration: const BoxDecoration(
+                          color: Colors.white,
+                          shape: BoxShape.circle,
                         ),
                         child: Text(
                           '$itemCount',
                           style: const TextStyle(
-                            color: Colors.white,
-                            fontSize: 11,
+                            color: AppColors.primaryDeep,
+                            fontSize: 12,
                             fontWeight: FontWeight.w800,
                           ),
                         ),
@@ -682,59 +825,59 @@ class _CartBar extends StatelessWidget {
                     ),
                   ],
                 ),
-                const SizedBox(width: 14),
+                const SizedBox(width: 18),
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       Text(
-                        customerName ?? 'Walk-in customer',
+                        '$itemCount Item${itemCount == 1 ? '' : 's'} in Cart',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          color: Colors.white.withValues(alpha: 0.8),
-                          fontSize: 12,
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 15.5,
+                          fontWeight: FontWeight.w800,
                         ),
                       ),
                       Text(
-                        Money.format(totalCents),
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontSize: 20,
-                          fontWeight: FontWeight.w800,
-                          letterSpacing: -0.3,
+                        'Total (Tax incl.)',
+                        style: TextStyle(
+                          color: Colors.white.withValues(alpha: 0.85),
+                          fontSize: 12.5,
                         ),
                       ),
                     ],
                   ),
                 ),
                 Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 14,
-                    vertical: 10,
+                  width: 1,
+                  height: 34,
+                  color: Colors.white.withValues(alpha: 0.35),
+                ),
+                const SizedBox(width: 12),
+                Text(
+                  Money.format(totalCents),
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 18,
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: -0.3,
                   ),
+                ),
+                const SizedBox(width: 10),
+                Container(
+                  width: 36,
+                  height: 36,
                   decoration: BoxDecoration(
                     color: Colors.white,
-                    borderRadius: BorderRadius.circular(14),
+                    borderRadius: BorderRadius.circular(11),
                   ),
-                  child: const Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(
-                        'Pay',
-                        style: TextStyle(
-                          color: AppColors.primary,
-                          fontWeight: FontWeight.w800,
-                        ),
-                      ),
-                      SizedBox(width: 4),
-                      Icon(
-                        Icons.arrow_forward_rounded,
-                        size: 18,
-                        color: AppColors.primary,
-                      ),
-                    ],
+                  child: const Icon(
+                    Icons.chevron_right_rounded,
+                    color: AppColors.primary,
+                    size: 26,
                   ),
                 ),
               ],

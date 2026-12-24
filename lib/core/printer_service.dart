@@ -185,6 +185,9 @@ class EscPosReceiptBuilder {
     bytes.addAll([0x1B, 0x45, 0x01]); // bold on
     bytes.addAll(utf8.encode('${business.name}\n'));
     bytes.addAll([0x1B, 0x45, 0x00]); // bold off
+    if (business.sellerPhone.isNotEmpty) {
+      bytes.addAll(utf8.encode('Tel: ${business.sellerPhone}\n'));
+    }
     bytes.addAll(utf8.encode('Ventreo POS Receipt\n'));
     bytes.addAll(utf8.encode('${'-' * _lineWidth}\n'));
 

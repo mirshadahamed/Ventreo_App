@@ -1,6 +1,10 @@
+import 'dart:convert';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ventreo_mobile/core/models.dart';
 import 'package:ventreo_mobile/core/money.dart';
+import 'package:ventreo_mobile/core/receipt_pdf_service.dart';
+import 'package:ventreo_mobile/providers/cart_provider.dart';
 
 void main() {
   group('Money helpers', () {
@@ -101,6 +105,77 @@ void main() {
       expect(UserRole.owner.canManageStock, isTrue);
       expect(UserRole.owner.canOverridePrice, isTrue);
       expect(UserRole.owner.maxDiscountPercent, 100.0);
+    });
+  });
+
+  group('Supermarket PDF receipt generator', () {
+    test('builds valid continuous thermal PDF receipt bytes', () async {
+      const biz = BusinessConfig(
+        id: 'biz-1',
+        name: 'Ventreo Supermarket',
+        vatRegistered: true,
+        vatRateBps: 1800,
+        pricesIncludeVat: true,
+        invoiceCode: 'INV',
+        receiptFooter: 'Thank you for shopping with us!',
+        sellerPhone: '0769084080',
+      );
+      const item1 = Item(
+        id: '1',
+        name: 'Keeri Samba Rice 5kg',
+        price: 130000,
+        cost: 110000,
+        barcode: '4791001',
+        sku: 'RICE-5K',
+        category: 'Groceries',
+        unit: 'pcs',
+        stockQty: 20,
+        reorderLevel: 5,
+        taxable: false,
+      );
+      const item2 = Item(
+        id: '2',
+        name: 'Fresh Milk 1L',
+        price: 52000,
+        cost: 43000,
+        barcode: '4791002',
+        sku: 'MILK-1L',
+        category: 'Dairy',
+        unit: 'pcs',
+        stockQty: 15,
+        reorderLevel: 4,
+        taxable: true,
+      );
+      final completed = CompletedSale(
+        sale: const SaleResponse(
+          id: 'sale-1',
+          receiptNo: 'BILL-0042',
+          taxInvoiceNo: 'TAX-0042',
+          shareToken: null,
+          total: 223000,
+          vatTotal: 15864,
+          received: 250000,
+          changeGiven: 27000,
+          credit: 0,
+        ),
+        lines: const [
+          CartLine(item: item1, qty: 1),
+          CartLine(item: item2, qty: 2),
+        ],
+        lowStockItems: const [],
+        billDiscountCents: 11000,
+        payments: const [
+          PaymentEntry(method: PaymentMethod.cash, amountCents: 250000),
+        ],
+      );
+
+      final bytes = await ReceiptPdfService.buildPdfBytes(
+        business: biz,
+        completed: completed,
+        cashierName: 'Store Owner',
+      );
+      expect(bytes.length, greaterThan(500));
+      expect(ascii.decode(bytes.sublist(0, 5)), '%PDF-');
     });
   });
 }

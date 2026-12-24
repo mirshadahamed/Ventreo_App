@@ -5,17 +5,30 @@ import '../core/models.dart';
 import '../core/money.dart';
 import 'auth_provider.dart';
 import 'items_provider.dart';
+import 'sales_history_provider.dart';
 
 class CompletedSale {
   const CompletedSale({
     required this.sale,
     required this.lines,
     required this.lowStockItems,
+    required this.billDiscountCents,
+    required this.payments,
   });
 
   final SaleResponse sale;
   final List<CartLine> lines;
   final List<Item> lowStockItems;
+  final int billDiscountCents;
+  final List<PaymentEntry> payments;
+
+  int get grossSubtotalCents =>
+      lines.fold(0, (sum, l) => sum + l.grossCents);
+
+  int get lineDiscountsCents =>
+      lines.fold(0, (sum, l) => sum + l.discountCents);
+
+  int get totalDiscountCents => lineDiscountsCents + billDiscountCents;
 }
 
 class CartState {
@@ -232,9 +245,23 @@ class CartNotifier extends Notifier<CartState> {
     state = CartState(clientId: _uuid.v4());
   }
 
+  CompletedSale _record(CompletedSale completed, Customer? customer) {
+    ref.read(salesHistoryProvider.notifier).add(
+          SaleRecord(
+            completed: completed,
+            soldAt: DateTime.now(),
+            customer: customer,
+          ),
+        );
+    return completed;
+  }
+
   Future<CompletedSale> submitSale(List<PaymentEntry> payments) async {
     state = state.copyWith(isSubmitting: true);
     final billedLines = [...state.lines];
+    final billedDisc = state.billDiscountCents;
+    final billedPayments = [...payments];
+    final billedCustomer = state.customer;
     try {
       final auth = ref.read(authProvider);
       if (auth.isDemo) {
@@ -252,8 +279,8 @@ class CartNotifier extends Notifier<CartState> {
         final demoRes = SaleResponse(
           id: state.clientId,
           receiptNo:
-              'DEMO-${DateTime.now().millisecondsSinceEpoch.toString().substring(7)}',
-          taxInvoiceNo: business.vatRegistered ? 'TAX-DEMO-01' : null,
+              'BILL-${DateTime.now().millisecondsSinceEpoch.toString().substring(7)}',
+          taxInvoiceNo: business.vatRegistered ? 'TAX-0001' : null,
           shareToken: null,
           total: totals.totalCents,
           vatTotal: totals.vatCents,
@@ -264,10 +291,15 @@ class CartNotifier extends Notifier<CartState> {
         final lowStock =
             ref.read(itemsProvider.notifier).decrementStockForSale(billedLines);
         clearCart();
-        return CompletedSale(
-          sale: demoRes,
-          lines: billedLines,
-          lowStockItems: lowStock,
+        return _record(
+          CompletedSale(
+            sale: demoRes,
+            lines: billedLines,
+            lowStockItems: lowStock,
+            billDiscountCents: billedDisc,
+            payments: billedPayments,
+          ),
+          billedCustomer,
         );
       }
 
@@ -275,9 +307,9 @@ class CartNotifier extends Notifier<CartState> {
       final res = await api.createSale(
         clientId: state.clientId,
         customerId: state.customer?.id,
-        billDiscountCents: state.billDiscountCents,
+        billDiscountCents: billedDisc,
         lines: billedLines,
-        payments: payments,
+        payments: billedPayments,
         soldAtUtc: DateTime.now().toUtc(),
       );
       final lowStock =
@@ -285,10 +317,15 @@ class CartNotifier extends Notifier<CartState> {
       // Clear cart and rotate client_id for the next sale, then refresh stock.
       clearCart();
       ref.read(itemsProvider.notifier).loadItems();
-      return CompletedSale(
-        sale: res,
-        lines: billedLines,
-        lowStockItems: lowStock,
+      return _record(
+        CompletedSale(
+          sale: res,
+          lines: billedLines,
+          lowStockItems: lowStock,
+          billDiscountCents: billedDisc,
+          payments: billedPayments,
+        ),
+        billedCustomer,
       );
     } catch (e) {
       // Keep the same clientId on failure so retries are idempotent.

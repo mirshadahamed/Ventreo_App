@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../core/api_client.dart';
 import '../core/models.dart';
 import '../core/money.dart';
+import '../core/product_image_service.dart';
 import 'auth_provider.dart';
 
 class ItemsState {
@@ -99,11 +100,17 @@ class ItemsNotifier extends Notifier<ItemsState> {
     final auth = ref.watch(authProvider);
     if (auth.status == AuthStatus.authenticated) {
       if (auth.isDemo) {
+        Future.microtask(_hydrateSavedImages);
         return const ItemsState(items: _sampleItems);
       }
       Future.microtask(() => loadItems());
     }
     return const ItemsState();
+  }
+
+  Future<void> _hydrateSavedImages() async {
+    final enriched = await ProductImageService.enrichItems(state.items);
+    state = state.copyWith(items: enriched);
   }
 
   ApiClient get _api => ref.read(apiClientProvider);
@@ -117,7 +124,8 @@ class ItemsNotifier extends Notifier<ItemsState> {
     );
     try {
       final list = await _api.getItems(q: query, limit: 500);
-      state = state.copyWith(items: list, isLoading: false);
+      final enriched = await ProductImageService.enrichItems(list);
+      state = state.copyWith(items: enriched, isLoading: false);
     } on ApiException catch (e) {
       state = state.copyWith(isLoading: false, error: e.message);
     } catch (e) {
@@ -148,19 +156,7 @@ class ItemsNotifier extends Notifier<ItemsState> {
       final current = updated[idx];
       final rawNew = QtyHelper.round3(current.stockQty - line.qty);
       final newQty = rawNew < 0 ? 0.0 : rawNew;
-      final nextItem = Item(
-        id: current.id,
-        name: current.name,
-        price: current.price,
-        cost: current.cost,
-        barcode: current.barcode,
-        sku: current.sku,
-        category: current.category,
-        unit: current.unit,
-        stockQty: newQty,
-        reorderLevel: current.reorderLevel,
-        taxable: current.taxable,
-      );
+      final nextItem = current.copyWith(stockQty: newQty);
       updated[idx] = nextItem;
       if (nextItem.isLowStock) {
         lowStockAlerts.add(nextItem);

@@ -5,26 +5,26 @@ import 'package:flutter/services.dart';
 class AppColors {
   AppColors._();
 
-  static const Color primary = Color(0xFF4F46E5);
-  static const Color primaryDeep = Color(0xFF3730A3);
-  static const Color violet = Color(0xFF7C3AED);
-  static const Color success = Color(0xFF10B981);
+  static const Color primary = Color(0xFFF97316);
+  static const Color primaryDeep = Color(0xFFE2550E);
+  static const Color violet = Color(0xFFEA580C);
+  static const Color success = Color(0xFF16A34A);
   static const Color warning = Color(0xFFF59E0B);
   static const Color danger = Color(0xFFEF4444);
-  static const Color background = Color(0xFFF5F6FB);
+  static const Color background = Color(0xFFFFF7EF);
   static const Color card = Colors.white;
-  static const Color ink = Color(0xFF0F172A);
-  static const Color muted = Color(0xFF64748B);
-  static const Color line = Color(0xFFE6E8F0);
+  static const Color ink = Color(0xFF2A1A12);
+  static const Color muted = Color(0xFF7C6A5E);
+  static const Color line = Color(0xFFF2E6DA);
 
   static const LinearGradient brand = LinearGradient(
-    colors: [Color(0xFF4F46E5), Color(0xFF7C3AED)],
+    colors: [Color(0xFFFB923C), Color(0xFFEA580C)],
     begin: Alignment.topLeft,
     end: Alignment.bottomRight,
   );
 
   static const LinearGradient brandDark = LinearGradient(
-    colors: [Color(0xFF1E1B4B), Color(0xFF4338CA), Color(0xFF7C3AED)],
+    colors: [Color(0xFFFB923C), Color(0xFFF97316), Color(0xFFC2410C)],
     begin: Alignment.topLeft,
     end: Alignment.bottomRight,
   );
@@ -172,7 +172,7 @@ class AppTheme {
         insetPadding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
       ),
       chipTheme: ChipThemeData(
-        backgroundColor: const Color(0xFFEEF2FF),
+        backgroundColor: const Color(0xFFFFEDD5),
         side: BorderSide.none,
         shape: const StadiumBorder(),
         labelStyle: const TextStyle(

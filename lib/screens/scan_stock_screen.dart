@@ -1,9 +1,13 @@
+import 'dart:async';
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../core/api_client.dart';
 import '../core/models.dart';
 import '../core/money.dart';
+import '../core/product_image_service.dart';
 import '../providers/auth_provider.dart';
 import '../providers/items_provider.dart';
 import '../core/app_theme.dart';
@@ -235,18 +239,9 @@ class _ScanStockScreenState extends ConsumerState<ScanStockScreen> {
                             final isDemo = ref.read(authProvider).isDemo;
                             final Item updated;
                             if (isDemo) {
-                              updated = Item(
-                                id: item.id,
-                                name: item.name,
-                                price: item.price,
+                              updated = item.copyWith(
                                 cost: costCents,
-                                barcode: item.barcode,
-                                sku: item.sku,
-                                category: item.category,
-                                unit: item.unit,
                                 stockQty: QtyHelper.round3(item.stockQty + qty),
-                                reorderLevel: item.reorderLevel,
-                                taxable: item.taxable,
                               );
                             } else {
                               updated = await ref
@@ -314,11 +309,73 @@ class _ScanStockScreenState extends ConsumerState<ScanStockScreen> {
     final formKey = GlobalKey<FormState>();
     bool saving = false;
 
+    String selectedImageUrl = existing?.imageUrl ?? '';
+    List<String> candidateUrls = [
+      if (selectedImageUrl.isNotEmpty) selectedImageUrl,
+    ];
+    bool fetchingImage = false;
+    bool userPickedImage = selectedImageUrl.isNotEmpty;
+    Timer? debounceTimer;
+    bool initialFetchStarted = false;
+
     await showDialog<void>(
       context: context,
       builder: (ctx) {
         return StatefulBuilder(
           builder: (ctx, setDialogState) {
+            Future<void> autoFetchImages({bool forceSelectFirst = false}) async {
+              final qName = nameCtrl.text.trim();
+              final qCode = barcodeCtrl.text.trim();
+              if (qName.length < 2 && qCode.length < 6) return;
+              if (!ctx.mounted) return;
+              setDialogState(() => fetchingImage = true);
+
+              if (qCode.length >= 8 && qName.isEmpty) {
+                final lookup =
+                    await ProductImageService.lookupByBarcode(qCode);
+                if (!ctx.mounted) return;
+                if (lookup.suggestedName != null &&
+                    lookup.suggestedName!.isNotEmpty &&
+                    nameCtrl.text.trim().isEmpty) {
+                  nameCtrl.text = lookup.suggestedName!;
+                }
+              }
+
+              final urls = await ProductImageService.searchImages(
+                name: nameCtrl.text.trim(),
+                barcode: qCode,
+              );
+              if (!ctx.mounted) return;
+              setDialogState(() {
+                fetchingImage = false;
+                if (urls.isNotEmpty) {
+                  candidateUrls = urls;
+                  if (forceSelectFirst ||
+                      !userPickedImage ||
+                      selectedImageUrl.isEmpty) {
+                    selectedImageUrl = urls.first;
+                  }
+                }
+              });
+            }
+
+            if (!initialFetchStarted) {
+              initialFetchStarted = true;
+              if (selectedImageUrl.isEmpty &&
+                  (initialBarcode.trim().length >= 6 ||
+                      nameCtrl.text.trim().length >= 2)) {
+                Future.microtask(autoFetchImages);
+              }
+            }
+
+            void onSearchInputChanged() {
+              debounceTimer?.cancel();
+              debounceTimer = Timer(
+                const Duration(milliseconds: 650),
+                autoFetchImages,
+              );
+            }
+
             return AlertDialog(
               title: Text(isEdit ? 'Edit Item' : 'New Item'),
               content: SizedBox(
@@ -329,8 +386,23 @@ class _ScanStockScreenState extends ConsumerState<ScanStockScreen> {
                     child: Column(
                       mainAxisSize: MainAxisSize.min,
                       children: [
+                        _AutoImagePreviewBox(
+                          selectedUrl: selectedImageUrl,
+                          candidates: candidateUrls,
+                          isLoading: fetchingImage,
+                          onRefresh: () =>
+                              autoFetchImages(forceSelectFirst: true),
+                          onSelectCandidate: (url) {
+                            setDialogState(() {
+                              selectedImageUrl = url;
+                              userPickedImage = true;
+                            });
+                          },
+                        ),
+                        const SizedBox(height: 12),
                         TextFormField(
                           controller: nameCtrl,
+                          onChanged: (_) => onSearchInputChanged(),
                           decoration: const InputDecoration(
                             labelText: 'Item Name *',
                           ),
@@ -382,6 +454,7 @@ class _ScanStockScreenState extends ConsumerState<ScanStockScreen> {
                         const SizedBox(height: 10),
                         TextFormField(
                           controller: barcodeCtrl,
+                          onChanged: (_) => onSearchInputChanged(),
                           decoration: InputDecoration(
                             labelText: 'Barcode',
                             suffixIcon: IconButton(
@@ -394,6 +467,7 @@ class _ScanStockScreenState extends ConsumerState<ScanStockScreen> {
                                 );
                                 if (scanned != null && scanned.isNotEmpty) {
                                   barcodeCtrl.text = scanned;
+                                  autoFetchImages();
                                 }
                               },
                             ),
@@ -499,6 +573,19 @@ class _ScanStockScreenState extends ConsumerState<ScanStockScreen> {
                           if (!formKey.currentState!.validate()) return;
                           setDialogState(() => saving = true);
                           try {
+                            debounceTimer?.cancel();
+                            if (selectedImageUrl.isEmpty) {
+                              final autoUrls =
+                                  await ProductImageService.searchImages(
+                                name: nameCtrl.text.trim(),
+                                barcode: barcodeCtrl.text.trim(),
+                                limit: 1,
+                              );
+                              if (autoUrls.isNotEmpty) {
+                                selectedImageUrl = autoUrls.first;
+                              }
+                            }
+
                             final api = ref.read(apiClientProvider);
                             final priceCents =
                                 Money.parseRupeesToCents(priceCtrl.text)!;
@@ -508,7 +595,7 @@ class _ScanStockScreenState extends ConsumerState<ScanStockScreen> {
                                 double.tryParse(reorderCtrl.text.trim()) ?? 5;
 
                             final isDemo = ref.read(authProvider).isDemo;
-                            final Item saved;
+                            Item saved;
                             if (isDemo) {
                               final opening = isEdit
                                   ? existing.stockQty
@@ -530,6 +617,7 @@ class _ScanStockScreenState extends ConsumerState<ScanStockScreen> {
                                 stockQty: opening,
                                 reorderLevel: QtyHelper.round3(reorder),
                                 taxable: taxable,
+                                imageUrl: selectedImageUrl,
                               );
                             } else if (isEdit) {
                               saved = await api.updateItem(
@@ -559,6 +647,17 @@ class _ScanStockScreenState extends ConsumerState<ScanStockScreen> {
                                 taxable: taxable,
                               );
                             }
+
+                            if (selectedImageUrl.isNotEmpty) {
+                              final cachedPath =
+                                  await ProductImageService.persistItemImage(
+                                itemId: saved.id,
+                                barcode: saved.barcode,
+                                remoteUrl: selectedImageUrl,
+                              );
+                              saved = saved.copyWith(imageUrl: cachedPath);
+                            }
+
                             ref
                                 .read(itemsProvider.notifier)
                                 .upsertLocalItem(saved);
@@ -703,7 +802,7 @@ class _ScanStockScreenState extends ConsumerState<ScanStockScreen> {
               sliver: SliverList.separated(
                 itemCount: filtered.length,
                 separatorBuilder: (_, _) => const SizedBox(height: 10),
-                itemBuilder: (context, index) {
+                  itemBuilder: (context, index) {
                   final item = filtered[index];
                   return ItemCard(
                     item: item,
@@ -713,6 +812,176 @@ class _ScanStockScreenState extends ConsumerState<ScanStockScreen> {
                 },
               ),
             ),
+        ],
+      ),
+    );
+  }
+}
+
+class _AutoImagePreviewBox extends StatelessWidget {
+  const _AutoImagePreviewBox({
+    required this.selectedUrl,
+    required this.candidates,
+    required this.isLoading,
+    required this.onRefresh,
+    required this.onSelectCandidate,
+  });
+
+  final String selectedUrl;
+  final List<String> candidates;
+  final bool isLoading;
+  final VoidCallback onRefresh;
+  final ValueChanged<String> onSelectCandidate;
+
+  Widget _buildImage(String url, {BoxFit fit = BoxFit.contain}) {
+    if (url.startsWith('http://') || url.startsWith('https://')) {
+      return Image.network(
+        url,
+        fit: fit,
+        headers: const {'User-Agent': ProductImageService.userAgent},
+        errorBuilder: (_, _, _) => const Icon(
+          Icons.broken_image_outlined,
+          color: AppColors.muted,
+        ),
+      );
+    }
+    final file = File(url);
+    if (file.existsSync()) {
+      return Image.file(file, fit: fit);
+    }
+    return const Icon(Icons.image_outlined, color: AppColors.muted);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        color: AppColors.background,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: AppColors.line),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            children: [
+              Container(
+                width: 76,
+                height: 76,
+                clipBehavior: Clip.antiAlias,
+                decoration: BoxDecoration(
+                  color: Colors.white,
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(color: AppColors.line),
+                ),
+                child: isLoading && selectedUrl.isEmpty
+                    ? const Center(
+                        child: SizedBox(
+                          width: 22,
+                          height: 22,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        ),
+                      )
+                    : selectedUrl.isNotEmpty
+                        ? Padding(
+                            padding: const EdgeInsets.all(4),
+                            child: _buildImage(selectedUrl),
+                          )
+                        : const Icon(
+                            Icons.image_search_rounded,
+                            color: AppColors.primary,
+                            size: 32,
+                          ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      isLoading
+                          ? 'Searching internet...'
+                          : selectedUrl.isNotEmpty
+                              ? 'Product Image Found'
+                              : 'Auto Internet Image',
+                      style: const TextStyle(
+                        fontWeight: FontWeight.w800,
+                        fontSize: 13.5,
+                        color: AppColors.ink,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      selectedUrl.isNotEmpty
+                          ? (candidates.length > 1
+                              ? 'Tap another photo below to switch'
+                              : 'Auto-fetched from internet')
+                          : 'Type item name or scan barcode to auto-fetch photo',
+                      style: const TextStyle(
+                        fontSize: 11.5,
+                        color: AppColors.muted,
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    SizedBox(
+                      height: 30,
+                      child: OutlinedButton.icon(
+                        style: OutlinedButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(horizontal: 10),
+                          visualDensity: VisualDensity.compact,
+                        ),
+                        onPressed: isLoading ? null : onRefresh,
+                        icon: const Icon(Icons.refresh_rounded, size: 15),
+                        label: const Text(
+                          'Find Photo',
+                          style: TextStyle(fontSize: 12),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          if (candidates.length > 1) ...[
+            const SizedBox(height: 8),
+            SizedBox(
+              height: 46,
+              child: ListView.separated(
+                scrollDirection: Axis.horizontal,
+                itemCount: candidates.length,
+                separatorBuilder: (_, _) => const SizedBox(width: 8),
+                itemBuilder: (context, idx) {
+                  final url = candidates[idx];
+                  final isSelected = url == selectedUrl;
+                  return GestureDetector(
+                    onTap: () => onSelectCandidate(url),
+                    child: Container(
+                      width: 46,
+                      height: 46,
+                      padding: const EdgeInsets.all(3),
+                      decoration: BoxDecoration(
+                        color: Colors.white,
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(
+                          color: isSelected
+                              ? AppColors.primary
+                              : AppColors.line,
+                          width: isSelected ? 2 : 1,
+                        ),
+                      ),
+                      child: ClipRRect(
+                        borderRadius: BorderRadius.circular(7),
+                        child: _buildImage(url, fit: BoxFit.cover),
+                      ),
+                    ),
+                  );
+                },
+              ),
+            ),
+          ],
         ],
       ),
     );

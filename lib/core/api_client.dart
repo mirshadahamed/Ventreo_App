@@ -21,7 +21,13 @@ class SecureStorageService {
 
   static const String _tokenKey = 'ventreo_jwt_token';
   static const String _baseUrlKey = 'ventreo_base_url';
+  static const String _sellerPhoneKey = 'ventreo_seller_phone';
+  static const String _storeNameKey = 'ventreo_store_name';
+  static const String _storeTaglineKey = 'ventreo_store_tagline';
+  static const String _storeAddressKey = 'ventreo_store_address';
+  static const String _storeVatNoKey = 'ventreo_store_vat_no';
   static const String defaultBaseUrl = 'http://192.168.1.15:3001';
+  static const String defaultSellerPhone = '0769084080';
 
   final FlutterSecureStorage _storage;
 
@@ -31,6 +37,48 @@ class SecureStorageService {
       _storage.write(key: _tokenKey, value: token);
 
   Future<void> clearToken() => _storage.delete(key: _tokenKey);
+
+  Future<String> getSellerPhone() async {
+    final stored = await _storage.read(key: _sellerPhoneKey);
+    if (stored == null || stored.trim().isEmpty) return defaultSellerPhone;
+    return stored.trim();
+  }
+
+  Future<void> saveSellerPhone(String phone) =>
+      _storage.write(key: _sellerPhoneKey, value: phone.trim());
+
+  Future<BusinessConfig> applySavedReceiptProfile(BusinessConfig base) async {
+    final phone = await getSellerPhone();
+    final name = await _storage.read(key: _storeNameKey);
+    final tagline = await _storage.read(key: _storeTaglineKey);
+    final address = await _storage.read(key: _storeAddressKey);
+    final vatNo = await _storage.read(key: _storeVatNoKey);
+    return base.copyWith(
+      name: (name != null && name.trim().isNotEmpty) ? name.trim() : null,
+      tagline:
+          (tagline != null && tagline.trim().isNotEmpty) ? tagline.trim() : null,
+      address:
+          (address != null && address.trim().isNotEmpty) ? address.trim() : null,
+      sellerPhone: phone,
+      vatRegNo: (vatNo != null && vatNo.trim().isNotEmpty) ? vatNo.trim() : null,
+    );
+  }
+
+  Future<void> saveReceiptProfile({
+    required String name,
+    required String tagline,
+    required String address,
+    required String sellerPhone,
+    required String vatRegNo,
+  }) async {
+    await Future.wait([
+      _storage.write(key: _storeNameKey, value: name.trim()),
+      _storage.write(key: _storeTaglineKey, value: tagline.trim()),
+      _storage.write(key: _storeAddressKey, value: address.trim()),
+      saveSellerPhone(sellerPhone),
+      _storage.write(key: _storeVatNoKey, value: vatRegNo.trim()),
+    ]);
+  }
 
   Future<String> getBaseUrl() async {
     final stored = await _storage.read(key: _baseUrlKey);

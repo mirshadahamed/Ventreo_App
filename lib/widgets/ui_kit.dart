@@ -1,8 +1,11 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 
 import '../core/app_theme.dart';
 import '../core/models.dart';
 import '../core/money.dart';
+import '../core/product_image_service.dart';
 
 /// Rounded white search field with leading icon and clear button.
 class SearchField extends StatelessWidget {
@@ -325,11 +328,13 @@ class PillChip extends StatelessWidget {
     required this.label,
     required this.selected,
     required this.onTap,
+    this.icon,
   });
 
   final String label;
   final bool selected;
   final VoidCallback onTap;
+  final IconData? icon;
 
   @override
   Widget build(BuildContext context) {
@@ -340,7 +345,7 @@ class PillChip extends StatelessWidget {
         onTap: onTap,
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 180),
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+          padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 9),
           decoration: BoxDecoration(
             gradient: selected ? AppColors.brand : null,
             color: selected ? null : Colors.white,
@@ -348,14 +353,36 @@ class PillChip extends StatelessWidget {
             border: Border.all(
               color: selected ? Colors.transparent : AppColors.line,
             ),
+            boxShadow: selected
+                ? [
+                    BoxShadow(
+                      color: AppColors.primary.withValues(alpha: 0.30),
+                      blurRadius: 10,
+                      offset: const Offset(0, 4),
+                    ),
+                  ]
+                : null,
           ),
-          child: Text(
-            label,
-            style: TextStyle(
-              color: selected ? Colors.white : AppColors.ink,
-              fontWeight: FontWeight.w600,
-              fontSize: 13,
-            ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (icon != null) ...[
+                Icon(
+                  icon,
+                  size: 17,
+                  color: selected ? Colors.white : AppColors.ink,
+                ),
+                const SizedBox(width: 7),
+              ],
+              Text(
+                label,
+                style: TextStyle(
+                  color: selected ? Colors.white : AppColors.ink,
+                  fontWeight: FontWeight.w700,
+                  fontSize: 13.5,
+                ),
+              ),
+            ],
           ),
         ),
       ),
@@ -551,7 +578,7 @@ class ItemCard extends StatelessWidget {
           padding: const EdgeInsets.all(12),
           child: Row(
             children: [
-              ItemAvatar(name: item.name),
+              _ItemThumbnail(item: item),
               const SizedBox(width: 12),
               Expanded(
                 child: Column(
@@ -677,6 +704,58 @@ class ItemCard extends StatelessWidget {
           ),
         ),
       ),
+    );
+  }
+}
+
+class _ItemThumbnail extends StatelessWidget {
+  const _ItemThumbnail({required this.item});
+
+  final Item item;
+
+  @override
+  Widget build(BuildContext context) {
+    final url = item.imageUrl.trim();
+    final code = item.barcode.trim();
+    final hasBundled = ProductImageService.bundledBarcodes.contains(code);
+
+    Widget? image;
+    if (url.startsWith('http://') || url.startsWith('https://')) {
+      image = Image.network(
+        url,
+        fit: BoxFit.cover,
+        headers: const {'User-Agent': ProductImageService.userAgent},
+        errorBuilder: (_, _, _) => ItemAvatar(name: item.name),
+      );
+    } else if (url.isNotEmpty && File(url).existsSync()) {
+      image = Image.file(
+        File(url),
+        fit: BoxFit.cover,
+        errorBuilder: (_, _, _) => ItemAvatar(name: item.name),
+      );
+    } else if (hasBundled) {
+      image = Padding(
+        padding: const EdgeInsets.all(4),
+        child: Image.asset(
+          'assets/products/$code.png',
+          fit: BoxFit.contain,
+          errorBuilder: (_, _, _) => ItemAvatar(name: item.name),
+        ),
+      );
+    }
+
+    if (image == null) return ItemAvatar(name: item.name);
+
+    return Container(
+      width: 50,
+      height: 50,
+      clipBehavior: Clip.antiAlias,
+      decoration: BoxDecoration(
+        color: AppColors.background,
+        borderRadius: BorderRadius.circular(15),
+        border: Border.all(color: AppColors.line),
+      ),
+      child: image,
     );
   }
 }
