@@ -594,6 +594,12 @@ class _ScanStockScreenState extends ConsumerState<ScanStockScreen> {
                             final reorder =
                                 double.tryParse(reorderCtrl.text.trim()) ?? 5;
 
+                            final remoteImageUrl =
+                                (selectedImageUrl.startsWith('http://') ||
+                                        selectedImageUrl.startsWith('https://'))
+                                    ? selectedImageUrl
+                                    : '';
+
                             final isDemo = ref.read(authProvider).isDemo;
                             Item saved;
                             if (isDemo) {
@@ -630,6 +636,9 @@ class _ScanStockScreenState extends ConsumerState<ScanStockScreen> {
                                 unit: unit,
                                 reorderLevel: QtyHelper.round3(reorder),
                                 taxable: taxable,
+                                imageUrl: remoteImageUrl.isNotEmpty
+                                    ? remoteImageUrl
+                                    : null,
                               );
                             } else {
                               final opening =
@@ -645,6 +654,7 @@ class _ScanStockScreenState extends ConsumerState<ScanStockScreen> {
                                 reorderLevel: QtyHelper.round3(reorder),
                                 openingStock: QtyHelper.round3(opening),
                                 taxable: taxable,
+                                imageUrl: remoteImageUrl,
                               );
                             }
 

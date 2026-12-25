@@ -7,7 +7,7 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>$(DEVELOPMENT_LANGUAGE)</string>
 	<key>CFBundleDisplayName</key>
-	<string>Ventreo Mobile</string>
+	<string>Ventro</string>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
 	<key>CFBundleIdentifier</key>
@@ -27,11 +27,11 @@
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>NSCameraUsageDescription</key>
-	<string>Ventreo Mobile uses the camera to scan product barcodes for stock and billing.</string>
+	<string>Ventro uses the camera to scan product barcodes for stock and billing.</string>
 	<key>NSBluetoothAlwaysUsageDescription</key>
-	<string>Ventreo Mobile uses Bluetooth to connect to thermal receipt printers.</string>
+	<string>Ventro uses Bluetooth to connect to thermal receipt printers.</string>
 	<key>NSBluetoothPeripheralUsageDescription</key>
-	<string>Ventreo Mobile uses Bluetooth to connect to thermal receipt printers.</string>
+	<string>Ventro uses Bluetooth to connect to thermal receipt printers.</string>
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<key>NSAllowsLocalNetworking</key>

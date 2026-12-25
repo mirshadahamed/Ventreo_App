@@ -93,11 +93,8 @@ class AuthNotifier extends Notifier<AuthState> {
   AuthState build() {
     Future.microtask(_bootstrap);
     return const AuthState(
-      status: AuthStatus.authenticated,
+      status: AuthStatus.initializing,
       baseUrl: SecureStorageService.defaultBaseUrl,
-      user: _previewUser,
-      business: _previewBusiness,
-      isDemo: true,
     );
   }
 
@@ -108,31 +105,41 @@ class AuthNotifier extends Notifier<AuthState> {
     final baseUrl = await _storage.getBaseUrl();
     final token = await _storage.getToken();
 
-    if (token == null || token.isEmpty) {
-      final biz = await _storage.applySavedReceiptProfile(_previewBusiness);
-      // Bypass login screen and open directly into the system preview.
-      state = AuthState(
-        status: AuthStatus.authenticated,
-        baseUrl: baseUrl,
-        user: _previewUser,
-        business: biz,
-        isDemo: true,
-      );
-      return;
+    if (token != null && token.isNotEmpty) {
+      try {
+        final me = await _api.getMe();
+        final biz = await _storage.applySavedReceiptProfile(me.business);
+        state = AuthState(
+          status: AuthStatus.authenticated,
+          baseUrl: baseUrl,
+          user: me.user,
+          business: biz,
+          isDemo: false,
+        );
+        return;
+      } catch (_) {
+        await _storage.clearToken();
+      }
     }
 
+    // Try automatic connection to the live Fastify + Neon PostgreSQL backend.
     try {
-      final me = await _api.getMe();
-      final biz = await _storage.applySavedReceiptProfile(me.business);
+      final session = await _api.login(
+        email: 'owner@ventreo.com',
+        password: 'admin123',
+      );
+      final biz = await _storage.applySavedReceiptProfile(session.business);
+      await _storage.saveToken(session.token);
       state = AuthState(
         status: AuthStatus.authenticated,
         baseUrl: baseUrl,
-        user: me.user,
+        user: session.user,
         business: biz,
         isDemo: false,
       );
+      return;
     } catch (_) {
-      await _storage.clearToken();
+      // Fall back to offline preview if backend server is unreachable.
       final biz = await _storage.applySavedReceiptProfile(_previewBusiness);
       state = AuthState(
         status: AuthStatus.authenticated,

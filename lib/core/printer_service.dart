@@ -188,7 +188,7 @@ class EscPosReceiptBuilder {
     if (business.sellerPhone.isNotEmpty) {
       bytes.addAll(utf8.encode('Tel: ${business.sellerPhone}\n'));
     }
-    bytes.addAll(utf8.encode('Ventreo POS Receipt\n'));
+    bytes.addAll(utf8.encode('Ventro POS Receipt\n'));
     bytes.addAll(utf8.encode('${'-' * _lineWidth}\n'));
 
     // Left align metadata
@@ -254,7 +254,7 @@ class EscPosReceiptBuilder {
     if (business.receiptFooter.isNotEmpty) {
       bytes.addAll(utf8.encode('${business.receiptFooter}\n'));
     }
-    bytes.addAll(utf8.encode('Powered by Ventreo (Dattreo)\n\n\n'));
+    bytes.addAll(utf8.encode('Powered by Ventro (Dattreo)\n\n\n'));
 
     // GS V 66 0 (Partial cut if supported by printer)
     bytes.addAll([0x1D, 0x56, 0x42, 0x00]);

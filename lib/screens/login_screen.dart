@@ -60,23 +60,16 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    Container(
-                      width: 64,
-                      height: 64,
-                      alignment: Alignment.center,
-                      decoration: BoxDecoration(
-                        color: theme.colorScheme.primaryContainer,
-                        borderRadius: BorderRadius.circular(16),
-                      ),
-                      child: Icon(
-                        Icons.point_of_sale_rounded,
-                        size: 34,
-                        color: theme.colorScheme.primary,
+                    Center(
+                      child: Image.asset(
+                        'assets/app_icon.png',
+                        width: 84,
+                        height: 84,
                       ),
                     ),
                     const SizedBox(height: 16),
                     Text(
-                      'Ventreo Mobile',
+                      'Ventro',
                       style: theme.textTheme.headlineMedium?.copyWith(
                         fontWeight: FontWeight.w700,
                       ),

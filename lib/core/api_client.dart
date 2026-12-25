@@ -26,7 +26,8 @@ class SecureStorageService {
   static const String _storeTaglineKey = 'ventreo_store_tagline';
   static const String _storeAddressKey = 'ventreo_store_address';
   static const String _storeVatNoKey = 'ventreo_store_vat_no';
-  static const String defaultBaseUrl = 'http://192.168.1.15:3001';
+  static const String defaultBaseUrl = 'http://192.168.8.130:3001';
+  static const String _legacyPlaceholderUrl = 'http://192.168.1.15:3001';
   static const String defaultSellerPhone = '0769084080';
 
   final FlutterSecureStorage _storage;
@@ -83,7 +84,12 @@ class SecureStorageService {
   Future<String> getBaseUrl() async {
     final stored = await _storage.read(key: _baseUrlKey);
     if (stored == null || stored.trim().isEmpty) return defaultBaseUrl;
-    return normalizeBaseUrl(stored);
+    final normalized = normalizeBaseUrl(stored);
+    if (normalized == _legacyPlaceholderUrl) {
+      await _storage.write(key: _baseUrlKey, value: defaultBaseUrl);
+      return defaultBaseUrl;
+    }
+    return normalized;
   }
 
   Future<void> saveBaseUrl(String url) =>
@@ -232,6 +238,7 @@ class ApiClient {
     double reorderLevel = 5,
     double openingStock = 0,
     bool taxable = true,
+    String imageUrl = '',
   }) async {
     try {
       final res = await _dio.post<Map<String, dynamic>>(
@@ -247,6 +254,7 @@ class ApiClient {
           'reorder_level': reorderLevel,
           'opening_stock': openingStock,
           'taxable': taxable,
+          if (imageUrl.trim().isNotEmpty) 'image_url': imageUrl.trim(),
         },
       );
       return Item.fromJson(res.data ?? {});
@@ -265,6 +273,7 @@ class ApiClient {
     String? unit,
     double? reorderLevel,
     bool? taxable,
+    String? imageUrl,
   }) async {
     try {
       final payload = <String, dynamic>{
@@ -276,6 +285,8 @@ class ApiClient {
         'unit': ?unit,
         'reorder_level': ?reorderLevel,
         'taxable': ?taxable,
+        if (imageUrl != null && imageUrl.trim().isNotEmpty)
+          'image_url': imageUrl.trim(),
       };
       final res = await _dio.patch<Map<String, dynamic>>(
         '/items/$id',

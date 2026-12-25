@@ -456,8 +456,10 @@ class _MoreTab extends ConsumerWidget {
         ),
         _MoreTile(
           icon: Icons.dns_outlined,
-          title: 'Server',
-          subtitle: auth.baseUrl,
+          title: auth.isDemo
+              ? 'Server (Offline Preview)'
+              : 'Neon PostgreSQL Connected',
+          subtitle: '${auth.baseUrl} • ${auth.isDemo ? 'Demo' : 'Live DB'}',
           onTap: onAccount,
         ),
         _MoreTile(
@@ -469,7 +471,7 @@ class _MoreTab extends ConsumerWidget {
         const SizedBox(height: 20),
         const Center(
           child: Text(
-            'Ventreo Mobile v1.0 • by Dattreo',
+            'Ventro v1.0 • by Dattreo',
             style: TextStyle(color: AppColors.muted, fontSize: 12),
           ),
         ),

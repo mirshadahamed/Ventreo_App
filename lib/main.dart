@@ -19,7 +19,7 @@ class VentreoMobileApp extends ConsumerWidget {
     final auth = ref.watch(authProvider);
 
     return MaterialApp(
-      title: 'Ventreo Mobile',
+      title: 'Ventro',
       debugShowCheckedModeBanner: false,
       theme: AppTheme.light(),
       home: switch (auth.status) {
@@ -36,17 +36,17 @@ class _SplashScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return const Scaffold(
+    return Scaffold(
       body: DecoratedBox(
-        decoration: BoxDecoration(gradient: AppColors.brandDark),
+        decoration: const BoxDecoration(gradient: AppColors.brandDark),
         child: Center(
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Icon(Icons.point_of_sale_rounded, color: Colors.white, size: 56),
-              SizedBox(height: 14),
-              Text(
-                'Ventreo',
+              Image.asset('assets/app_icon.png', width: 92, height: 92),
+              const SizedBox(height: 16),
+              const Text(
+                'Ventro',
                 style: TextStyle(
                   color: Colors.white,
                   fontSize: 28,
@@ -54,8 +54,8 @@ class _SplashScreen extends StatelessWidget {
                   letterSpacing: -0.5,
                 ),
               ),
-              SizedBox(height: 24),
-              CircularProgressIndicator(color: Colors.white),
+              const SizedBox(height: 24),
+              const CircularProgressIndicator(color: Colors.white),
             ],
           ),
         ),
