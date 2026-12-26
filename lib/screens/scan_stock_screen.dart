@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:image_picker/image_picker.dart';
 
 import '../core/api_client.dart';
 import '../core/models.dart';
@@ -376,6 +377,22 @@ class _ScanStockScreenState extends ConsumerState<ScanStockScreen> {
               );
             }
 
+            Future<void> pickPhonePhoto(ImageSource source) async {
+              try {
+                final dataUri = await ProductImageService.pickFromPhone(source);
+                if (dataUri == null || !ctx.mounted) return;
+                setDialogState(() {
+                  selectedImageUrl = dataUri;
+                  userPickedImage = true;
+                  if (!candidateUrls.contains(dataUri)) {
+                    candidateUrls = [dataUri, ...candidateUrls];
+                  }
+                });
+              } catch (e) {
+                _showSnack('Could not pick photo: $e', isError: true);
+              }
+            }
+
             return AlertDialog(
               title: Text(isEdit ? 'Edit Item' : 'New Item'),
               content: SizedBox(
@@ -392,6 +409,9 @@ class _ScanStockScreenState extends ConsumerState<ScanStockScreen> {
                           isLoading: fetchingImage,
                           onRefresh: () =>
                               autoFetchImages(forceSelectFirst: true),
+                          onTakePhoto: () => pickPhonePhoto(ImageSource.camera),
+                          onPickGallery: () =>
+                              pickPhonePhoto(ImageSource.gallery),
                           onSelectCandidate: (url) {
                             setDialogState(() {
                               selectedImageUrl = url;
@@ -596,7 +616,10 @@ class _ScanStockScreenState extends ConsumerState<ScanStockScreen> {
 
                             final remoteImageUrl =
                                 (selectedImageUrl.startsWith('http://') ||
-                                        selectedImageUrl.startsWith('https://'))
+                                        selectedImageUrl
+                                            .startsWith('https://') ||
+                                        selectedImageUrl
+                                            .startsWith('data:image/'))
                                     ? selectedImageUrl
                                     : '';
 
@@ -834,6 +857,8 @@ class _AutoImagePreviewBox extends StatelessWidget {
     required this.candidates,
     required this.isLoading,
     required this.onRefresh,
+    required this.onTakePhoto,
+    required this.onPickGallery,
     required this.onSelectCandidate,
   });
 
@@ -841,9 +866,22 @@ class _AutoImagePreviewBox extends StatelessWidget {
   final List<String> candidates;
   final bool isLoading;
   final VoidCallback onRefresh;
+  final VoidCallback onTakePhoto;
+  final VoidCallback onPickGallery;
   final ValueChanged<String> onSelectCandidate;
 
   Widget _buildImage(String url, {BoxFit fit = BoxFit.contain}) {
+    final dataBytes = ProductImageService.decodeDataUri(url);
+    if (dataBytes != null) {
+      return Image.memory(
+        dataBytes,
+        fit: fit,
+        errorBuilder: (_, _, _) => const Icon(
+          Icons.broken_image_outlined,
+          color: AppColors.muted,
+        ),
+      );
+    }
     if (url.startsWith('http://') || url.startsWith('https://')) {
       return Image.network(
         url,
@@ -864,6 +902,7 @@ class _AutoImagePreviewBox extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final isPhonePhoto = selectedUrl.startsWith('data:image/');
     return Container(
       width: double.infinity,
       padding: const EdgeInsets.all(10),
@@ -878,8 +917,8 @@ class _AutoImagePreviewBox extends StatelessWidget {
           Row(
             children: [
               Container(
-                width: 76,
-                height: 76,
+                width: 78,
+                height: 78,
                 clipBehavior: Clip.antiAlias,
                 decoration: BoxDecoration(
                   color: Colors.white,
@@ -896,13 +935,16 @@ class _AutoImagePreviewBox extends StatelessWidget {
                       )
                     : selectedUrl.isNotEmpty
                         ? Padding(
-                            padding: const EdgeInsets.all(4),
-                            child: _buildImage(selectedUrl),
+                            padding: EdgeInsets.all(isPhonePhoto ? 0 : 4),
+                            child: _buildImage(
+                              selectedUrl,
+                              fit: isPhonePhoto ? BoxFit.cover : BoxFit.contain,
+                            ),
                           )
                         : const Icon(
-                            Icons.image_search_rounded,
+                            Icons.add_a_photo_outlined,
                             color: AppColors.primary,
-                            size: 32,
+                            size: 30,
                           ),
               ),
               const SizedBox(width: 12),
@@ -913,9 +955,11 @@ class _AutoImagePreviewBox extends StatelessWidget {
                     Text(
                       isLoading
                           ? 'Searching internet...'
-                          : selectedUrl.isNotEmpty
-                              ? 'Product Image Found'
-                              : 'Auto Internet Image',
+                          : isPhonePhoto
+                              ? 'Phone Photo Attached'
+                              : selectedUrl.isNotEmpty
+                                  ? 'Product Image Found'
+                                  : 'Product Image',
                       style: const TextStyle(
                         fontWeight: FontWeight.w800,
                         fontSize: 13.5,
@@ -925,30 +969,34 @@ class _AutoImagePreviewBox extends StatelessWidget {
                     const SizedBox(height: 2),
                     Text(
                       selectedUrl.isNotEmpty
-                          ? (candidates.length > 1
-                              ? 'Tap another photo below to switch'
-                              : 'Auto-fetched from internet')
-                          : 'Type item name or scan barcode to auto-fetch photo',
+                          ? 'Synced with your account across devices'
+                          : 'Auto-fetches online or pick from phone below',
                       style: const TextStyle(
                         fontSize: 11.5,
                         color: AppColors.muted,
                       ),
                     ),
-                    const SizedBox(height: 6),
-                    SizedBox(
-                      height: 30,
-                      child: OutlinedButton.icon(
-                        style: OutlinedButton.styleFrom(
-                          padding: const EdgeInsets.symmetric(horizontal: 10),
-                          visualDensity: VisualDensity.compact,
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: [
+                        _SmallPhotoAction(
+                          icon: Icons.photo_camera_outlined,
+                          label: 'Camera',
+                          onTap: onTakePhoto,
                         ),
-                        onPressed: isLoading ? null : onRefresh,
-                        icon: const Icon(Icons.refresh_rounded, size: 15),
-                        label: const Text(
-                          'Find Photo',
-                          style: TextStyle(fontSize: 12),
+                        _SmallPhotoAction(
+                          icon: Icons.photo_library_outlined,
+                          label: 'Gallery',
+                          onTap: onPickGallery,
                         ),
-                      ),
+                        _SmallPhotoAction(
+                          icon: Icons.travel_explore_rounded,
+                          label: 'Web',
+                          onTap: isLoading ? null : onRefresh,
+                        ),
+                      ],
                     ),
                   ],
                 ),
@@ -993,6 +1041,34 @@ class _AutoImagePreviewBox extends StatelessWidget {
             ),
           ],
         ],
+      ),
+    );
+  }
+}
+
+class _SmallPhotoAction extends StatelessWidget {
+  const _SmallPhotoAction({
+    required this.icon,
+    required this.label,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final String label;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      height: 30,
+      child: OutlinedButton.icon(
+        style: OutlinedButton.styleFrom(
+          padding: const EdgeInsets.symmetric(horizontal: 8),
+          visualDensity: VisualDensity.compact,
+        ),
+        onPressed: onTap,
+        icon: Icon(icon, size: 14),
+        label: Text(label, style: const TextStyle(fontSize: 11.5)),
       ),
     );
   }

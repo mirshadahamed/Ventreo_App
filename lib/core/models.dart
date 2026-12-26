@@ -213,8 +213,8 @@ class Item {
     return Item(
       id: json['id']?.toString() ?? '',
       name: json['name']?.toString() ?? '',
-      price: _asInt(json['price']),
-      cost: _asInt(json['cost']),
+      price: _rupeesToCents(json['price']),
+      cost: _rupeesToCents(json['cost']),
       barcode: json['barcode']?.toString() ?? '',
       sku: json['sku']?.toString() ?? '',
       category: json['category']?.toString() ?? '',
@@ -249,8 +249,8 @@ class Customer {
       id: json['id']?.toString() ?? '',
       name: json['name']?.toString() ?? '',
       phone: json['phone']?.toString() ?? '',
-      balance: _asInt(json['balance']),
-      creditLimit: _asInt(json['credit_limit']),
+      balance: _rupeesToCents(json['balance']),
+      creditLimit: _rupeesToCents(json['credit_limit']),
       tin: json['tin']?.toString() ?? '',
     );
   }
@@ -324,7 +324,7 @@ class PaymentEntry {
 
   Map<String, dynamic> toJson() => {
         'method': method.apiValue,
-        'amount': amountCents,
+        'amount': double.parse((amountCents / 100.0).toStringAsFixed(2)),
         'reference': reference,
       };
 }
@@ -358,13 +358,23 @@ class SaleResponse {
       receiptNo: json['receipt_no']?.toString() ?? '',
       taxInvoiceNo: json['tax_invoice_no']?.toString(),
       shareToken: json['share_token']?.toString(),
-      total: _asInt(json['total']),
-      vatTotal: _asInt(json['vat_total']),
-      received: _asInt(json['received']),
-      changeGiven: _asInt(json['change_given']),
-      credit: _asInt(json['credit']),
+      total: _rupeesToCents(json['total']),
+      vatTotal: _rupeesToCents(json['vat_total']),
+      received: _rupeesToCents(json['received']),
+      changeGiven: _rupeesToCents(json['change_given']),
+      credit: _rupeesToCents(json['credit']),
     );
   }
+}
+
+/// Converts a decimal rupee JSON field (e.g. `500.00` or `"500.00"`) into integer cents (`50000`).
+int _rupeesToCents(dynamic value) {
+  if (value is num) return (value * 100).round();
+  if (value is String) {
+    final parsed = double.tryParse(value.trim());
+    if (parsed != null) return (parsed * 100).round();
+  }
+  return 0;
 }
 
 int _asInt(dynamic value) {

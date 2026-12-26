@@ -69,26 +69,6 @@ final authProvider = NotifierProvider<AuthNotifier, AuthState>(
 );
 
 class AuthNotifier extends Notifier<AuthState> {
-  static const AppUser _previewUser = AppUser(
-    id: 'preview-owner',
-    businessId: 'preview-biz',
-    name: 'Store Owner',
-    email: 'owner@ventreo.local',
-    role: UserRole.owner,
-    language: 'en',
-  );
-
-  static const BusinessConfig _previewBusiness = BusinessConfig(
-    id: 'preview-biz',
-    name: 'Ventreo Store',
-    vatRegistered: true,
-    vatRateBps: 1800,
-    pricesIncludeVat: true,
-    invoiceCode: 'INV',
-    receiptFooter: 'Thank you for shopping with us!',
-    sellerPhone: SecureStorageService.defaultSellerPhone,
-  );
-
   @override
   AuthState build() {
     Future.microtask(_bootstrap);
@@ -105,48 +85,37 @@ class AuthNotifier extends Notifier<AuthState> {
     final baseUrl = await _storage.getBaseUrl();
     final token = await _storage.getToken();
 
-    if (token != null && token.isNotEmpty) {
-      try {
-        final me = await _api.getMe();
-        final biz = await _storage.applySavedReceiptProfile(me.business);
-        state = AuthState(
-          status: AuthStatus.authenticated,
-          baseUrl: baseUrl,
-          user: me.user,
-          business: biz,
-          isDemo: false,
-        );
-        return;
-      } catch (_) {
-        await _storage.clearToken();
-      }
-    }
-
-    // Try automatic connection to the live Fastify + Neon PostgreSQL backend.
-    try {
-      final session = await _api.login(
-        email: 'owner@ventreo.com',
-        password: 'admin123',
-      );
-      final biz = await _storage.applySavedReceiptProfile(session.business);
-      await _storage.saveToken(session.token);
+    if (token == null || token.isEmpty) {
       state = AuthState(
-        status: AuthStatus.authenticated,
+        status: AuthStatus.unauthenticated,
         baseUrl: baseUrl,
-        user: session.user,
-        business: biz,
-        isDemo: false,
       );
       return;
-    } catch (_) {
-      // Fall back to offline preview if backend server is unreachable.
-      final biz = await _storage.applySavedReceiptProfile(_previewBusiness);
+    }
+
+    try {
+      final me = await _api.getMe();
       state = AuthState(
         status: AuthStatus.authenticated,
         baseUrl: baseUrl,
-        user: _previewUser,
-        business: biz,
-        isDemo: true,
+        user: me.user,
+        business: me.business,
+        isDemo: false,
+      );
+    } on ApiException catch (e) {
+      await _storage.clearToken();
+      state = AuthState(
+        status: AuthStatus.unauthenticated,
+        baseUrl: baseUrl,
+        errorMessage: e.statusCode == 401
+            ? 'Session expired. Please sign in again.'
+            : e.message,
+      );
+    } catch (_) {
+      await _storage.clearToken();
+      state = AuthState(
+        status: AuthStatus.unauthenticated,
+        baseUrl: baseUrl,
       );
     }
   }
@@ -160,26 +129,32 @@ class AuthNotifier extends Notifier<AuthState> {
   }) async {
     final currentBiz = state.business;
     if (currentBiz == null) return;
-    final cleanPhone = sellerPhone.trim().isEmpty
-        ? SecureStorageService.defaultSellerPhone
-        : sellerPhone.trim();
+    final cleanPhone = sellerPhone.trim();
     final cleanName = name.trim().isEmpty ? currentBiz.name : name.trim();
-    await _storage.saveReceiptProfile(
+
+    BusinessConfig updatedBiz = currentBiz.copyWith(
       name: cleanName,
       tagline: tagline.trim(),
       address: address.trim(),
       sellerPhone: cleanPhone,
       vatRegNo: vatRegNo.trim(),
     );
-    state = state.copyWith(
-      business: currentBiz.copyWith(
-        name: cleanName,
-        tagline: tagline.trim(),
-        address: address.trim(),
-        sellerPhone: cleanPhone,
-        vatRegNo: vatRegNo.trim(),
-      ),
-    );
+
+    if (!state.isDemo) {
+      try {
+        final serverBiz = await _api.updateBusiness(
+          name: cleanName,
+          sellerPhone: cleanPhone,
+          address: address.trim(),
+          vatRegNo: vatRegNo.trim(),
+        );
+        updatedBiz = serverBiz.copyWith(tagline: tagline.trim());
+      } catch (_) {
+        // Keep local update if offline.
+      }
+    }
+
+    state = state.copyWith(business: updatedBiz);
   }
 
   Future<bool> login({
@@ -198,13 +173,13 @@ class AuthNotifier extends Notifier<AuthState> {
 
     try {
       final session = await _api.login(email: email, password: password);
-      final biz = await _storage.applySavedReceiptProfile(session.business);
       await _storage.saveToken(session.token);
       state = AuthState(
         status: AuthStatus.authenticated,
         baseUrl: normalizedUrl,
         user: session.user,
-        business: biz,
+        business: session.business,
+        isDemo: false,
       );
       return true;
     } on ApiException catch (e) {
@@ -221,6 +196,65 @@ class AuthNotifier extends Notifier<AuthState> {
         errorMessage: e.toString(),
       );
       return false;
+    }
+  }
+
+  Future<bool> register({
+    required String baseUrl,
+    required String name,
+    required String businessName,
+    required String phone,
+    required String address,
+    required String email,
+    required String password,
+  }) async {
+    final normalizedUrl = SecureStorageService.normalizeBaseUrl(baseUrl);
+    state = state.copyWith(
+      baseUrl: normalizedUrl,
+      isBusy: true,
+      clearError: true,
+    );
+
+    await _storage.saveBaseUrl(normalizedUrl);
+
+    try {
+      final session = await _api.register(
+        name: name,
+        businessName: businessName,
+        phone: phone,
+        address: address,
+        email: email,
+        password: password,
+      );
+      await _storage.saveToken(session.token);
+      state = AuthState(
+        status: AuthStatus.authenticated,
+        baseUrl: normalizedUrl,
+        user: session.user,
+        business: session.business,
+        isDemo: false,
+      );
+      return true;
+    } on ApiException catch (e) {
+      state = state.copyWith(
+        status: AuthStatus.unauthenticated,
+        isBusy: false,
+        errorMessage: e.message,
+      );
+      return false;
+    } catch (e) {
+      state = state.copyWith(
+        status: AuthStatus.unauthenticated,
+        isBusy: false,
+        errorMessage: e.toString(),
+      );
+      return false;
+    }
+  }
+
+  void clearError() {
+    if (state.errorMessage != null) {
+      state = state.copyWith(clearError: true);
     }
   }
 

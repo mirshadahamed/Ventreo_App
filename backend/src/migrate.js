@@ -1,6 +1,33 @@
 const bcrypt = require('bcryptjs');
 const { pool } = require('./db');
 
+async function convertIntColumnToNumeric12_2(client, table, column) {
+  const check = await client.query(
+    `SELECT data_type
+     FROM information_schema.columns
+     WHERE table_schema = 'public' AND table_name = $1 AND column_name = $2`,
+    [table, column]
+  );
+  if (check.rowCount === 0) return;
+  const dtype = check.rows[0].data_type;
+  if (dtype === 'integer' || dtype === 'bigint' || dtype === 'smallint') {
+    await client.query(
+      `ALTER TABLE ${table}
+       ALTER COLUMN ${column} DROP DEFAULT`
+    );
+    await client.query(
+      `ALTER TABLE ${table}
+       ALTER COLUMN ${column} TYPE NUMERIC(12, 2)
+       USING ROUND((${column}::numeric / 100.0), 2)`
+    );
+    await client.query(
+      `ALTER TABLE ${table}
+       ALTER COLUMN ${column} SET DEFAULT 0.00`
+    );
+    console.log(`Converted ${table}.${column} from ${dtype} cents -> NUMERIC(12, 2)`);
+  }
+}
+
 async function migrateAndSeed() {
   const client = await pool.connect();
   try {
@@ -38,10 +65,11 @@ async function migrateAndSeed() {
 
       CREATE TABLE IF NOT EXISTS items (
         id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        user_id UUID REFERENCES users(id) ON DELETE CASCADE,
         business_id UUID NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
         name TEXT NOT NULL,
-        price INTEGER NOT NULL CHECK (price >= 0),
-        cost INTEGER NOT NULL DEFAULT 0 CHECK (cost >= 0),
+        price NUMERIC(12, 2) NOT NULL DEFAULT 0.00 CHECK (price >= 0),
+        cost NUMERIC(12, 2) NOT NULL DEFAULT 0.00 CHECK (cost >= 0),
         barcode TEXT NOT NULL DEFAULT '',
         sku TEXT NOT NULL DEFAULT '',
         category TEXT NOT NULL DEFAULT '',
@@ -54,29 +82,27 @@ async function migrateAndSeed() {
         updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       );
 
-      CREATE INDEX IF NOT EXISTS idx_items_business_barcode
-        ON items(business_id, barcode);
-
       CREATE TABLE IF NOT EXISTS stock_movements (
         id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        user_id UUID REFERENCES users(id) ON DELETE SET NULL,
         business_id UUID NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
         item_id UUID NOT NULL REFERENCES items(id) ON DELETE CASCADE,
-        user_id UUID REFERENCES users(id) ON DELETE SET NULL,
         movement_type TEXT NOT NULL,
         qty_change NUMERIC(12, 3) NOT NULL,
-        unit_cost INTEGER NOT NULL DEFAULT 0,
+        unit_cost NUMERIC(12, 2) NOT NULL DEFAULT 0.00,
         note TEXT NOT NULL DEFAULT '',
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       );
 
       CREATE TABLE IF NOT EXISTS customers (
         id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        user_id UUID REFERENCES users(id) ON DELETE CASCADE,
         business_id UUID NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
         name TEXT NOT NULL,
         phone TEXT NOT NULL DEFAULT '',
         tin TEXT NOT NULL DEFAULT '',
-        balance INTEGER NOT NULL DEFAULT 0,
-        credit_limit INTEGER NOT NULL DEFAULT 0,
+        balance NUMERIC(12, 2) NOT NULL DEFAULT 0.00,
+        credit_limit NUMERIC(12, 2) NOT NULL DEFAULT 0.00,
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       );
 
@@ -89,12 +115,12 @@ async function migrateAndSeed() {
         receipt_no TEXT NOT NULL,
         tax_invoice_no TEXT,
         share_token TEXT NOT NULL DEFAULT encode(gen_random_bytes(12), 'hex'),
-        bill_discount INTEGER NOT NULL DEFAULT 0,
-        total INTEGER NOT NULL,
-        vat_total INTEGER NOT NULL DEFAULT 0,
-        received INTEGER NOT NULL DEFAULT 0,
-        change_given INTEGER NOT NULL DEFAULT 0,
-        credit INTEGER NOT NULL DEFAULT 0,
+        bill_discount NUMERIC(12, 2) NOT NULL DEFAULT 0.00,
+        total NUMERIC(12, 2) NOT NULL DEFAULT 0.00,
+        vat_total NUMERIC(12, 2) NOT NULL DEFAULT 0.00,
+        received NUMERIC(12, 2) NOT NULL DEFAULT 0.00,
+        change_given NUMERIC(12, 2) NOT NULL DEFAULT 0.00,
+        credit NUMERIC(12, 2) NOT NULL DEFAULT 0.00,
         sold_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
         UNIQUE (business_id, client_id)
@@ -105,83 +131,100 @@ async function migrateAndSeed() {
         sale_id UUID NOT NULL REFERENCES sales(id) ON DELETE CASCADE,
         item_id UUID NOT NULL REFERENCES items(id) ON DELETE RESTRICT,
         item_name TEXT NOT NULL,
-        unit_price INTEGER NOT NULL,
+        unit_price NUMERIC(12, 2) NOT NULL DEFAULT 0.00,
         qty NUMERIC(12, 3) NOT NULL,
-        discount INTEGER NOT NULL DEFAULT 0,
-        line_total INTEGER NOT NULL
+        discount NUMERIC(12, 2) NOT NULL DEFAULT 0.00,
+        line_total NUMERIC(12, 2) NOT NULL DEFAULT 0.00
       );
 
       CREATE TABLE IF NOT EXISTS sale_payments (
         id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
         sale_id UUID NOT NULL REFERENCES sales(id) ON DELETE CASCADE,
         method TEXT NOT NULL CHECK (method IN ('cash', 'qr', 'card', 'bank', 'credit')),
-        amount INTEGER NOT NULL,
+        amount NUMERIC(12, 2) NOT NULL DEFAULT 0.00,
         reference TEXT NOT NULL DEFAULT ''
       );
     `);
 
-    // Seed default business & accounts if empty
-    const bizRes = await client.query(`SELECT id FROM businesses LIMIT 1`);
-    let businessId;
-    if (bizRes.rowCount === 0) {
+    // Add user_id columns to existing items & customers tables if missing
+    await client.query(`
+      ALTER TABLE items ADD COLUMN IF NOT EXISTS user_id UUID REFERENCES users(id) ON DELETE CASCADE;
+      ALTER TABLE customers ADD COLUMN IF NOT EXISTS user_id UUID REFERENCES users(id) ON DELETE CASCADE;
+      CREATE INDEX IF NOT EXISTS idx_items_user_id ON items(user_id);
+      CREATE INDEX IF NOT EXISTS idx_items_user_barcode ON items(user_id, barcode);
+      CREATE INDEX IF NOT EXISTS idx_customers_user_id ON customers(user_id);
+    `);
+
+    // Convert any legacy INTEGER cents columns to NUMERIC(12, 2) rupees (e.g. 52000 -> 520.00)
+    await convertIntColumnToNumeric12_2(client, 'items', 'price');
+    await convertIntColumnToNumeric12_2(client, 'items', 'cost');
+    await convertIntColumnToNumeric12_2(client, 'stock_movements', 'unit_cost');
+    await convertIntColumnToNumeric12_2(client, 'customers', 'balance');
+    await convertIntColumnToNumeric12_2(client, 'customers', 'credit_limit');
+    await convertIntColumnToNumeric12_2(client, 'sales', 'bill_discount');
+    await convertIntColumnToNumeric12_2(client, 'sales', 'total');
+    await convertIntColumnToNumeric12_2(client, 'sales', 'vat_total');
+    await convertIntColumnToNumeric12_2(client, 'sales', 'received');
+    await convertIntColumnToNumeric12_2(client, 'sales', 'change_given');
+    await convertIntColumnToNumeric12_2(client, 'sales', 'credit');
+    await convertIntColumnToNumeric12_2(client, 'sale_lines', 'unit_price');
+    await convertIntColumnToNumeric12_2(client, 'sale_lines', 'discount');
+    await convertIntColumnToNumeric12_2(client, 'sale_lines', 'line_total');
+    await convertIntColumnToNumeric12_2(client, 'sale_payments', 'amount');
+
+    // Seed default initial owner account ONLY if users table is completely empty
+    const totalUsersRes = await client.query(`SELECT COUNT(*)::int AS cnt FROM users`);
+    if (totalUsersRes.rows[0].cnt === 0) {
       const insBiz = await client.query(
         `INSERT INTO businesses (name, vat_registered, vat_rate_bps, prices_include_vat, invoice_code, seller_phone)
          VALUES ($1, TRUE, 1800, TRUE, 'INV', '0769084080')
          RETURNING id`,
-        ['Ventreo Supermarket']
+        ['Ventro Supermarket']
       );
-      businessId = insBiz.rows[0].id;
-    } else {
-      businessId = bizRes.rows[0].id;
-    }
-
-    const userRes = await client.query(
-      `SELECT COUNT(*)::int AS cnt FROM users WHERE business_id = $1`,
-      [businessId]
-    );
-    if (userRes.rows[0].cnt === 0) {
+      const businessId = insBiz.rows[0].id;
       const ownerHash = await bcrypt.hash('admin123', 10);
-      const cashierHash = await bcrypt.hash('cashier123', 10);
-      await client.query(
+      const insOwner = await client.query(
         `INSERT INTO users (business_id, name, email, password_hash, role, language)
+         VALUES ($1, 'Store Owner', 'owner@ventreo.com', $2, 'owner', 'en')
+         RETURNING id`,
+        [businessId, ownerHash]
+      );
+      const ownerId = insOwner.rows[0].id;
+
+      await client.query(
+        `INSERT INTO items (user_id, business_id, name, price, cost, barcode, sku, category, unit, stock_qty, reorder_level, taxable)
          VALUES
-           ($1, 'Store Owner', 'owner@ventreo.com', $2, 'owner', 'en'),
-           ($1, 'Counter Cashier', 'cashier@ventreo.com', $3, 'cashier', 'en')
-         ON CONFLICT (email) DO NOTHING`,
-        [businessId, ownerHash, cashierHash]
+           ($1, $2, 'Ceylon Milk Tea 400g', 520.00, 430.00, '4791111000011', 'TEA-400', 'Beverages', 'pack', 24, 5, TRUE),
+           ($1, $2, 'Basmati Rice 1kg', 380.00, 310.00, '4791111000028', 'RICE-1K', 'Groceries', 'kg', 45, 10, FALSE),
+           ($1, $2, 'Bottled Water 1.5L', 150.00, 95.00, '4791111000035', 'WAT-15', 'Beverages', 'pcs', 12, 5, TRUE),
+           ($1, $2, 'Fresh Coconut Oil 500ml', 680.00, 540.00, '4791111000042', 'OIL-500', 'Groceries', 'pcs', 14, 4, TRUE)`,
+        [ownerId, businessId]
       );
     }
 
-    const itemRes = await client.query(
-      `SELECT COUNT(*)::int AS cnt FROM items WHERE business_id = $1`,
-      [businessId]
-    );
-    if (itemRes.rows[0].cnt === 0) {
-      await client.query(
-        `INSERT INTO items (business_id, name, price, cost, barcode, sku, category, unit, stock_qty, reorder_level, taxable)
-         VALUES
-           ($1, 'Ceylon Milk Tea 400g', 52000, 43000, '4791111000011', 'TEA-400', 'Beverages', 'pack', 24, 5, TRUE),
-           ($1, 'Basmati Rice 1kg', 38000, 31000, '4791111000028', 'RICE-1K', 'Groceries', 'kg', 45, 10, FALSE),
-           ($1, 'Bottled Water 1.5L', 15000, 9500, '4791111000035', 'WAT-15', 'Beverages', 'pcs', 12, 5, TRUE),
-           ($1, 'Fresh Coconut Oil 500ml', 68000, 54000, '4791111000042', 'OIL-500', 'Groceries', 'pcs', 14, 4, TRUE)`,
-        [businessId]
-      );
-    }
+    // Backfill user_id on any existing items & customers that don't have user_id set yet
+    await client.query(`
+      UPDATE items i
+      SET user_id = (
+        SELECT u.id FROM users u
+        WHERE u.business_id = i.business_id
+        ORDER BY (u.role = 'owner') DESC, u.created_at ASC
+        LIMIT 1
+      )
+      WHERE i.user_id IS NULL;
 
-    const custRes = await client.query(
-      `SELECT COUNT(*)::int AS cnt FROM customers WHERE business_id = $1`,
-      [businessId]
-    );
-    if (custRes.rows[0].cnt === 0) {
-      await client.query(
-        `INSERT INTO customers (business_id, name, phone, credit_limit, balance)
-         VALUES ($1, 'Nimal Perera', '0771234567', 5000000, 0)`,
-        [businessId]
-      );
-    }
+      UPDATE customers c
+      SET user_id = (
+        SELECT u.id FROM users u
+        WHERE u.business_id = c.business_id
+        ORDER BY (u.role = 'owner') DESC, u.created_at ASC
+        LIMIT 1
+      )
+      WHERE c.user_id IS NULL;
+    `);
 
     await client.query('COMMIT');
-    console.log('Neon PostgreSQL schema migrated and seeded successfully.');
+    console.log('Neon PostgreSQL schema migrated (NUMERIC(12,2) + user_id) successfully.');
   } catch (err) {
     await client.query('ROLLBACK');
     throw err;

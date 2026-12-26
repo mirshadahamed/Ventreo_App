@@ -138,6 +138,8 @@ class CartNotifier extends Notifier<CartState> {
 
   @override
   CartState build() {
+    // Reset cart automatically when signing out or switching users.
+    ref.watch(authProvider.select((s) => s.user?.id));
     return CartState(clientId: _uuid.v4());
   }
 

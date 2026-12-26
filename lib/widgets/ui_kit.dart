@@ -720,7 +720,14 @@ class _ItemThumbnail extends StatelessWidget {
     final hasBundled = ProductImageService.bundledBarcodes.contains(code);
 
     Widget? image;
-    if (url.startsWith('http://') || url.startsWith('https://')) {
+    final dataBytes = ProductImageService.decodeDataUri(url);
+    if (dataBytes != null) {
+      image = Image.memory(
+        dataBytes,
+        fit: BoxFit.cover,
+        errorBuilder: (_, _, _) => ItemAvatar(name: item.name),
+      );
+    } else if (url.startsWith('http://') || url.startsWith('https://')) {
       image = Image.network(
         url,
         fit: BoxFit.cover,

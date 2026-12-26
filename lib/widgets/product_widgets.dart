@@ -51,6 +51,17 @@ class ProductImage extends StatelessWidget {
     final url = item.imageUrl.trim();
 
     if (url.isNotEmpty) {
+      final dataBytes = ProductImageService.decodeDataUri(url);
+      if (dataBytes != null) {
+        return ClipRRect(
+          borderRadius: BorderRadius.circular(14),
+          child: Image.memory(
+            dataBytes,
+            fit: fit,
+            errorBuilder: (_, _, _) => _bundledOrFallback(fallback),
+          ),
+        );
+      }
       if (url.startsWith('http://') || url.startsWith('https://')) {
         return ClipRRect(
           borderRadius: BorderRadius.circular(14),

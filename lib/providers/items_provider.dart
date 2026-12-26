@@ -97,13 +97,15 @@ class ItemsNotifier extends Notifier<ItemsState> {
 
   @override
   ItemsState build() {
-    final auth = ref.watch(authProvider);
-    if (auth.status == AuthStatus.authenticated) {
-      if (auth.isDemo) {
+    final auth = ref.watch(
+      authProvider.select((s) => (s.status, s.user?.id, s.isDemo)),
+    );
+    if (auth.$1 == AuthStatus.authenticated) {
+      if (auth.$3) {
         Future.microtask(_hydrateSavedImages);
         return const ItemsState(items: _sampleItems);
       }
-      Future.microtask(() => loadItems());
+      Future.microtask(() => loadItems(q: ''));
     }
     return const ItemsState();
   }

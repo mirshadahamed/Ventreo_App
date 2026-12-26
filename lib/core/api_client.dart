@@ -148,7 +148,47 @@ class ApiClient {
   final void Function()? _onUnauthorized;
   late final Dio _dio;
 
+  static double _centsToRupees(int cents) =>
+      double.parse((cents / 100.0).toStringAsFixed(2));
+
   // --- Auth ---
+
+  Future<AuthSession> register({
+    required String name,
+    required String businessName,
+    required String phone,
+    required String address,
+    required String email,
+    required String password,
+  }) async {
+    try {
+      final res = await _dio.post<Map<String, dynamic>>(
+        '/auth/register',
+        data: {
+          'name': name.trim(),
+          'business_name': businessName.trim(),
+          'phone': phone.trim(),
+          'address': address.trim(),
+          'email': email.trim(),
+          'password': password,
+        },
+      );
+      final data = res.data ?? {};
+      final token = data['token']?.toString() ?? '';
+      if (token.isEmpty) {
+        throw const ApiException('Server did not return a JWT token.');
+      }
+      final user = AppUser.fromJson(
+        (data['user'] as Map?)?.cast<String, dynamic>() ?? {},
+      );
+      final business = BusinessConfig.fromJson(
+        (data['business'] as Map?)?.cast<String, dynamic>() ?? {},
+      );
+      return AuthSession(token: token, user: user, business: business);
+    } on DioException catch (e) {
+      throw _mapDioError(e);
+    }
+  }
 
   Future<AuthSession> login({
     required String email,
@@ -188,6 +228,28 @@ class ApiClient {
           (data['business'] as Map?)?.cast<String, dynamic>() ?? {},
         ),
       );
+    } on DioException catch (e) {
+      throw _mapDioError(e);
+    }
+  }
+
+  Future<BusinessConfig> updateBusiness({
+    required String name,
+    required String sellerPhone,
+    required String address,
+    required String vatRegNo,
+  }) async {
+    try {
+      final res = await _dio.patch<Map<String, dynamic>>(
+        '/business',
+        data: {
+          'name': name.trim(),
+          'seller_phone': sellerPhone.trim(),
+          'address': address.trim(),
+          'vat_reg_no': vatRegNo.trim(),
+        },
+      );
+      return BusinessConfig.fromJson(res.data ?? {});
     } on DioException catch (e) {
       throw _mapDioError(e);
     }
@@ -245,8 +307,8 @@ class ApiClient {
         '/items',
         data: {
           'name': name.trim(),
-          'price': priceCents,
-          'cost': costCents,
+          'price': _centsToRupees(priceCents),
+          'cost': _centsToRupees(costCents),
           'barcode': barcode.trim(),
           'sku': sku.trim(),
           'category': category.trim(),
@@ -278,8 +340,8 @@ class ApiClient {
     try {
       final payload = <String, dynamic>{
         if (name != null) 'name': name.trim(),
-        'price': ?priceCents,
-        'cost': ?costCents,
+        if (priceCents != null) 'price': _centsToRupees(priceCents),
+        if (costCents != null) 'cost': _centsToRupees(costCents),
         if (barcode != null) 'barcode': barcode.trim(),
         if (category != null) 'category': category.trim(),
         'unit': ?unit,
@@ -310,7 +372,7 @@ class ApiClient {
         data: {
           'item_id': itemId,
           'qty': qty,
-          'cost': costCents,
+          'cost': _centsToRupees(costCents),
           'note': note.trim(),
         },
       );
@@ -361,6 +423,15 @@ class ApiClient {
 
   // --- Sales ---
 
+  Future<List<Map<String, dynamic>>> getSalesHistory() async {
+    try {
+      final res = await _dio.get<dynamic>('/sales');
+      return _extractList(res.data);
+    } on DioException catch (e) {
+      throw _mapDioError(e);
+    }
+  }
+
   Future<SaleResponse> createSale({
     required String clientId,
     required String? customerId,
@@ -375,13 +446,13 @@ class ApiClient {
         data: {
           'client_id': clientId,
           'customer_id': customerId,
-          'bill_discount': billDiscountCents,
+          'bill_discount': _centsToRupees(billDiscountCents),
           'lines': lines
               .map(
                 (l) => {
                   'item_id': l.item.id,
                   'qty': l.qty,
-                  'discount': l.discountCents,
+                  'discount': _centsToRupees(l.discountCents),
                 },
               )
               .toList(),

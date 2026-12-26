@@ -27,7 +27,9 @@
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>NSCameraUsageDescription</key>
-	<string>Ventro uses the camera to scan product barcodes for stock and billing.</string>
+	<string>Ventro uses the camera to scan product barcodes and take product photos.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>Ventro accesses your photo library so you can attach product images.</string>
 	<key>NSBluetoothAlwaysUsageDescription</key>
 	<string>Ventro uses Bluetooth to connect to thermal receipt printers.</string>
 	<key>NSBluetoothPeripheralUsageDescription</key>

@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ventreo_mobile/core/models.dart';
 import 'package:ventreo_mobile/core/money.dart';
+import 'package:ventreo_mobile/core/product_image_service.dart';
 import 'package:ventreo_mobile/core/receipt_pdf_service.dart';
 import 'package:ventreo_mobile/providers/cart_provider.dart';
 
@@ -176,6 +177,30 @@ void main() {
       );
       expect(bytes.length, greaterThan(500));
       expect(ascii.decode(bytes.sublist(0, 5)), '%PDF-');
+    });
+  });
+
+  group('Decimal DB money JSON & Base64 phone photos', () {
+    test('parses decimal rupee JSON prices from Neon DB accurately', () {
+      final item = Item.fromJson({
+        'id': 'item-1',
+        'name': 'Chilli sauce',
+        'price': 550.00,
+        'cost': '500.00',
+        'unit': 'pcs',
+        'stock_qty': 10,
+        'reorder_level': 2,
+        'taxable': true,
+      });
+      expect(item.price, 55000);
+      expect(item.cost, 50000);
+      expect(Money.format(item.price), 'Rs. 550.00');
+    });
+
+    test('decodes Base64 phone camera data URI', () {
+      final sample = 'data:image/jpeg;base64,${base64Encode([1, 2, 3, 4])}';
+      final decoded = ProductImageService.decodeDataUri(sample);
+      expect(decoded, [1, 2, 3, 4]);
     });
   });
 }

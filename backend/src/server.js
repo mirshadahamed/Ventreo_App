@@ -8,19 +8,40 @@ const bcrypt = require('bcryptjs');
 const { pool } = require('./db');
 const { migrateAndSeed } = require('./migrate');
 
-const app = Fastify({ logger: true });
+const app = Fastify({
+  logger: true,
+  bodyLimit: 10 * 1024 * 1024, // 10 MB for Base64 camera/gallery product photos
+});
 
 app.register(cors, { origin: true });
 app.register(jwt, {
   secret: process.env.JWT_SECRET || 'ventreo_fallback_dev_secret',
 });
 
+// Exact decimal money helpers: internal math in integer cents, DB & JSON in decimal rupees (e.g. 500.00)
+function rupeesToCents(val) {
+  const num = Number(val);
+  if (!Number.isFinite(num)) return 0;
+  return Math.round(num * 100);
+}
+
+function centsToDbDecimal(cents) {
+  return (Math.round(cents) / 100).toFixed(2);
+}
+
+function dbNumericToNumber(val) {
+  const num = Number(val);
+  if (!Number.isFinite(num)) return 0;
+  return Number(num.toFixed(2));
+}
+
 function formatItem(row) {
   return {
     id: row.id,
+    user_id: row.user_id || null,
     name: row.name,
-    price: Number(row.price),
-    cost: Number(row.cost),
+    price: dbNumericToNumber(row.price),
+    cost: dbNumericToNumber(row.cost),
     barcode: row.barcode || '',
     sku: row.sku || '',
     category: row.category || '',
@@ -41,7 +62,7 @@ function formatBusiness(row) {
     prices_include_vat: Boolean(row.prices_include_vat),
     invoice_code: row.invoice_code || 'INV',
     receipt_footer: row.receipt_footer || '',
-    seller_phone: row.seller_phone || '0769084080',
+    seller_phone: row.seller_phone || '',
     address: row.address || '',
     vat_reg_no: row.vat_reg_no || '',
   };
@@ -70,7 +91,9 @@ app.decorate('authenticate', async function (request, reply) {
   try {
     await request.jwtVerify();
   } catch (_err) {
-    return reply.code(401).send({ error: 'unauthorized', message: 'Invalid or expired token' });
+    return reply
+      .code(401)
+      .send({ error: 'unauthorized', message: 'Invalid or expired token' });
   }
 });
 
@@ -89,14 +112,111 @@ function requireStockRole(request, reply) {
 // --- Health Check ---
 app.get('/api/health', async () => {
   const res = await pool.query('SELECT NOW() AS server_time');
-  return { ok: true, database: 'neon_postgresql', server_time: res.rows[0].server_time };
+  return {
+    ok: true,
+    database: 'neon_postgresql',
+    money_format: 'decimal_2dp',
+    server_time: res.rows[0].server_time,
+  };
 });
 
-// --- 1. Auth ---
+// --- 1. Auth (Register + Login + Me + Business Profile) ---
+app.post('/api/auth/register', async (request, reply) => {
+  const body = request.body || {};
+  const name = String(body.name || '').trim();
+  const email = String(body.email || '').trim().toLowerCase();
+  const password = String(body.password || '');
+  const businessName =
+    String(body.business_name || '').trim() || `${name || 'My'} Store`;
+  const phone = String(body.phone || '').trim();
+  const address = String(body.address || '').trim() || 'Sri Lanka';
+  const vatRegNo = String(body.vat_reg_no || '').trim();
+
+  if (!name || !email || !password) {
+    return reply.code(400).send({
+      error: 'bad_request',
+      message: 'Full name, email, and password are required.',
+    });
+  }
+  if (password.length < 4) {
+    return reply.code(400).send({
+      error: 'bad_request',
+      message: 'Password must be at least 4 characters.',
+    });
+  }
+
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+
+    const existing = await client.query(
+      `SELECT id FROM users WHERE LOWER(email) = $1 LIMIT 1`,
+      [email]
+    );
+    if (existing.rowCount > 0) {
+      await client.query('ROLLBACK');
+      return reply.code(409).send({
+        error: 'email_taken',
+        message: 'An account with this email already exists. Please sign in.',
+      });
+    }
+
+    const bizIns = await client.query(
+      `INSERT INTO businesses
+         (name, vat_registered, vat_rate_bps, prices_include_vat, invoice_code, seller_phone, address, vat_reg_no)
+       VALUES ($1, TRUE, 1800, TRUE, 'INV', $2, $3, $4)
+       RETURNING *`,
+      [businessName, phone, address, vatRegNo]
+    );
+    const business = bizIns.rows[0];
+
+    const passwordHash = await bcrypt.hash(password, 10);
+    const userIns = await client.query(
+      `INSERT INTO users (business_id, name, email, password_hash, role, language)
+       VALUES ($1, $2, $3, $4, 'owner', 'en')
+       RETURNING *`,
+      [business.id, name, email, passwordHash]
+    );
+    const user = userIns.rows[0];
+
+    await client.query('COMMIT');
+
+    const token = app.jwt.sign(
+      {
+        sub: user.id,
+        business_id: user.business_id,
+        role: user.role,
+        email: user.email,
+      },
+      { expiresIn: '30d' }
+    );
+
+    return reply.code(201).send({
+      token,
+      user: {
+        id: user.id,
+        business_id: user.business_id,
+        name: user.name,
+        email: user.email,
+        role: user.role,
+        language: user.language,
+      },
+      business: formatBusiness(business),
+    });
+  } catch (err) {
+    await client.query('ROLLBACK');
+    throw err;
+  } finally {
+    client.release();
+  }
+});
+
 app.post('/api/auth/login', async (request, reply) => {
   const { email, password } = request.body || {};
   if (!email || !password) {
-    return reply.code(400).send({ error: 'bad_request', message: 'Email and password are required.' });
+    return reply
+      .code(400)
+      .send({ error: 'bad_request', message: 'Email and password are required.' });
   }
 
   const userRes = await pool.query(
@@ -104,16 +224,22 @@ app.post('/api/auth/login', async (request, reply) => {
     [String(email).trim()]
   );
   if (userRes.rowCount === 0) {
-    return reply.code(401).send({ error: 'invalid_credentials', message: 'Invalid email or password.' });
+    return reply
+      .code(401)
+      .send({ error: 'invalid_credentials', message: 'Invalid email or password.' });
   }
 
   const user = userRes.rows[0];
   const valid = await bcrypt.compare(String(password), user.password_hash);
   if (!valid) {
-    return reply.code(401).send({ error: 'invalid_credentials', message: 'Invalid email or password.' });
+    return reply
+      .code(401)
+      .send({ error: 'invalid_credentials', message: 'Invalid email or password.' });
   }
 
-  const bizRes = await pool.query(`SELECT * FROM businesses WHERE id = $1`, [user.business_id]);
+  const bizRes = await pool.query(`SELECT * FROM businesses WHERE id = $1`, [
+    user.business_id,
+  ]);
   const business = bizRes.rows[0];
 
   const token = app.jwt.sign(
@@ -141,12 +267,16 @@ app.post('/api/auth/login', async (request, reply) => {
 });
 
 app.get('/api/me', { preValidation: [app.authenticate] }, async (request, reply) => {
-  const userRes = await pool.query(`SELECT * FROM users WHERE id = $1`, [request.user.sub]);
+  const userRes = await pool.query(`SELECT * FROM users WHERE id = $1`, [
+    request.user.sub,
+  ]);
   if (userRes.rowCount === 0) {
     return reply.code(401).send({ error: 'unauthorized', message: 'User not found.' });
   }
   const user = userRes.rows[0];
-  const bizRes = await pool.query(`SELECT * FROM businesses WHERE id = $1`, [user.business_id]);
+  const bizRes = await pool.query(`SELECT * FROM businesses WHERE id = $1`, [
+    user.business_id,
+  ]);
   return {
     user: {
       id: user.id,
@@ -160,56 +290,83 @@ app.get('/api/me', { preValidation: [app.authenticate] }, async (request, reply)
   };
 });
 
-// --- 2. Items & Stock ---
+app.patch('/api/business', { preValidation: [app.authenticate] }, async (request, reply) => {
+  const body = request.body || {};
+  const upd = await pool.query(
+    `UPDATE businesses
+     SET name = COALESCE(NULLIF($1, ''), name),
+         seller_phone = COALESCE($2, seller_phone),
+         address = COALESCE($3, address),
+         vat_reg_no = COALESCE($4, vat_reg_no)
+     WHERE id = $5
+     RETURNING *`,
+    [
+      body.name !== undefined ? String(body.name).trim() : '',
+      body.seller_phone !== undefined ? String(body.seller_phone).trim() : null,
+      body.address !== undefined ? String(body.address).trim() : null,
+      body.vat_reg_no !== undefined ? String(body.vat_reg_no).trim() : null,
+      request.user.business_id,
+    ]
+  );
+  if (upd.rowCount === 0) {
+    return reply.code(404).send({ error: 'not_found' });
+  }
+  return formatBusiness(upd.rows[0]);
+});
+
+// --- 2. Items & Stock (Scoped by user_id in 1 shared Neon DB) ---
 app.get('/api/items', { preValidation: [app.authenticate] }, async (request) => {
   const q = String(request.query?.q || '').trim();
   const limit = Math.min(Math.max(Number(request.query?.limit) || 500, 1), 1000);
-  const businessId = request.user.business_id;
+  const userId = request.user.sub;
 
-  let res;
-  if (q) {
-    res = await pool.query(
-      `SELECT * FROM items
-       WHERE business_id = $1
-         AND (name ILIKE $2 OR barcode ILIKE $2 OR sku ILIKE $2 OR category ILIKE $2)
-       ORDER BY updated_at DESC, name ASC
-       LIMIT $3`,
-      [businessId, `%${q}%`, limit]
-    );
-  } else {
-    res = await pool.query(
-      `SELECT * FROM items
-       WHERE business_id = $1
-       ORDER BY updated_at DESC, name ASC
-       LIMIT $2`,
-      [businessId, limit]
-    );
-  }
+  const res = q
+    ? await pool.query(
+        `SELECT * FROM items
+         WHERE user_id = $1
+           AND (name ILIKE $2 OR barcode ILIKE $2 OR sku ILIKE $2 OR category ILIKE $2)
+         ORDER BY updated_at DESC, name ASC
+         LIMIT $3`,
+        [userId, `%${q}%`, limit]
+      )
+    : await pool.query(
+        `SELECT * FROM items
+         WHERE user_id = $1
+         ORDER BY updated_at DESC, name ASC
+         LIMIT $2`,
+        [userId, limit]
+      );
   return res.rows.map(formatItem);
 });
 
-app.get('/api/items/barcode/:code', { preValidation: [app.authenticate] }, async (request, reply) => {
-  const code = String(request.params.code || '').trim();
-  const res = await pool.query(
-    `SELECT * FROM items WHERE business_id = $1 AND barcode = $2 LIMIT 1`,
-    [request.user.business_id, code]
-  );
-  if (res.rowCount === 0) {
-    return reply.code(404).send({ error: 'not_found' });
+app.get(
+  '/api/items/barcode/:code',
+  { preValidation: [app.authenticate] },
+  async (request, reply) => {
+    const code = String(request.params.code || '').trim();
+    const res = await pool.query(
+      `SELECT * FROM items WHERE user_id = $1 AND barcode = $2 LIMIT 1`,
+      [request.user.sub, code]
+    );
+    if (res.rowCount === 0) {
+      return reply.code(404).send({ error: 'not_found' });
+    }
+    return formatItem(res.rows[0]);
   }
-  return formatItem(res.rows[0]);
-});
+);
 
 app.post('/api/items', { preValidation: [app.authenticate] }, async (request, reply) => {
   if (!requireStockRole(request, reply)) return;
   const body = request.body || {};
   const name = String(body.name || '').trim();
   if (!name) {
-    return reply.code(400).send({ error: 'bad_request', message: 'Item name is required.' });
+    return reply
+      .code(400)
+      .send({ error: 'bad_request', message: 'Item name is required.' });
   }
 
-  const price = Math.round(Number(body.price) || 0);
-  const cost = Math.round(Number(body.cost) || 0);
+  const priceDec = centsToDbDecimal(rupeesToCents(body.price));
+  const costDec = centsToDbDecimal(rupeesToCents(body.cost));
   const barcode = String(body.barcode || '').trim();
   const sku = String(body.sku || '').trim();
   const category = String(body.category || '').trim();
@@ -218,20 +375,23 @@ app.post('/api/items', { preValidation: [app.authenticate] }, async (request, re
   const openingStock = Number(body.opening_stock ?? 0);
   const taxable = body.taxable === undefined ? true : Boolean(body.taxable);
   const imageUrl = String(body.image_url || '').trim();
+  const userId = request.user.sub;
+  const businessId = request.user.business_id;
 
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
     const ins = await client.query(
       `INSERT INTO items
-         (business_id, name, price, cost, barcode, sku, category, unit, stock_qty, reorder_level, taxable, image_url)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+         (user_id, business_id, name, price, cost, barcode, sku, category, unit, stock_qty, reorder_level, taxable, image_url)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
        RETURNING *`,
       [
-        request.user.business_id,
+        userId,
+        businessId,
         name,
-        price,
-        cost,
+        priceDec,
+        costDec,
         barcode,
         sku,
         category,
@@ -247,7 +407,7 @@ app.post('/api/items', { preValidation: [app.authenticate] }, async (request, re
       await client.query(
         `INSERT INTO stock_movements (business_id, item_id, user_id, movement_type, qty_change, unit_cost, note)
          VALUES ($1, $2, $3, 'opening_stock', $4, $5, 'Opening stock')`,
-        [request.user.business_id, item.id, request.user.sub, openingStock, cost]
+        [businessId, item.id, userId, openingStock, costDec]
       );
     }
     await client.query('COMMIT');
@@ -260,170 +420,280 @@ app.post('/api/items', { preValidation: [app.authenticate] }, async (request, re
   }
 });
 
-app.patch('/api/items/:id', { preValidation: [app.authenticate] }, async (request, reply) => {
-  if (!requireStockRole(request, reply)) return;
-  const itemId = request.params.id;
-  const body = request.body || {};
+app.patch(
+  '/api/items/:id',
+  { preValidation: [app.authenticate] },
+  async (request, reply) => {
+    if (!requireStockRole(request, reply)) return;
+    const itemId = request.params.id;
+    const userId = request.user.sub;
+    const body = request.body || {};
 
-  const fields = [];
-  const values = [];
-  let idx = 1;
+    const fields = [];
+    const values = [];
+    let idx = 1;
 
-  const allowed = [
-    ['name', (v) => String(v).trim()],
-    ['price', (v) => Math.round(Number(v))],
-    ['cost', (v) => Math.round(Number(v))],
-    ['barcode', (v) => String(v).trim()],
-    ['category', (v) => String(v).trim()],
-    ['unit', (v) => String(v).trim()],
-    ['reorder_level', (v) => Number(v)],
-    ['taxable', (v) => Boolean(v)],
-    ['image_url', (v) => String(v).trim()],
-  ];
+    const allowed = [
+      ['name', (v) => String(v).trim()],
+      ['price', (v) => centsToDbDecimal(rupeesToCents(v))],
+      ['cost', (v) => centsToDbDecimal(rupeesToCents(v))],
+      ['barcode', (v) => String(v).trim()],
+      ['category', (v) => String(v).trim()],
+      ['unit', (v) => String(v).trim()],
+      ['reorder_level', (v) => Number(v)],
+      ['taxable', (v) => Boolean(v)],
+      ['image_url', (v) => String(v).trim()],
+    ];
 
-  for (const [col, transform] of allowed) {
-    if (body[col] !== undefined) {
-      fields.push(`${col} = $${idx++}`);
-      values.push(transform(body[col]));
+    for (const [col, transform] of allowed) {
+      if (body[col] !== undefined) {
+        fields.push(`${col} = $${idx++}`);
+        values.push(transform(body[col]));
+      }
     }
-  }
 
-  if (fields.length === 0) {
-    const existing = await pool.query(
-      `SELECT * FROM items WHERE id = $1 AND business_id = $2`,
-      [itemId, request.user.business_id]
-    );
-    if (existing.rowCount === 0) return reply.code(404).send({ error: 'not_found' });
-    return formatItem(existing.rows[0]);
-  }
+    if (fields.length === 0) {
+      const existing = await pool.query(
+        `SELECT * FROM items WHERE id = $1 AND user_id = $2`,
+        [itemId, userId]
+      );
+      if (existing.rowCount === 0) {
+        return reply.code(404).send({ error: 'not_found' });
+      }
+      return formatItem(existing.rows[0]);
+    }
 
-  fields.push(`updated_at = NOW()`);
-  values.push(itemId, request.user.business_id);
+    fields.push(`updated_at = NOW()`);
+    values.push(itemId, userId);
 
-  const res = await pool.query(
-    `UPDATE items SET ${fields.join(', ')}
-     WHERE id = $${idx++} AND business_id = $${idx}
-     RETURNING *`,
-    values
-  );
-  if (res.rowCount === 0) {
-    return reply.code(404).send({ error: 'not_found' });
-  }
-  return formatItem(res.rows[0]);
-});
-
-app.post('/api/stock/receive', { preValidation: [app.authenticate] }, async (request, reply) => {
-  if (!requireStockRole(request, reply)) return;
-  const { item_id, qty, cost, note } = request.body || {};
-  const parsedQty = Number(qty);
-  if (!item_id || !parsedQty || parsedQty <= 0) {
-    return reply.code(400).send({ error: 'bad_request', message: 'Valid item_id and positive qty are required.' });
-  }
-  const unitCost = Math.round(Number(cost) || 0);
-
-  const client = await pool.connect();
-  try {
-    await client.query('BEGIN');
-    const upd = await client.query(
-      `UPDATE items
-       SET stock_qty = stock_qty + $1,
-           cost = $2,
-           updated_at = NOW()
-       WHERE id = $3 AND business_id = $4
+    const res = await pool.query(
+      `UPDATE items SET ${fields.join(', ')}
+       WHERE id = $${idx++} AND user_id = $${idx}
        RETURNING *`,
-      [parsedQty, unitCost, item_id, request.user.business_id]
+      values
     );
-    if (upd.rowCount === 0) {
-      await client.query('ROLLBACK');
-      return reply.code(404).send({ error: 'not_found', message: 'Item not found.' });
+    if (res.rowCount === 0) {
+      return reply.code(404).send({ error: 'not_found' });
     }
-    await client.query(
-      `INSERT INTO stock_movements (business_id, item_id, user_id, movement_type, qty_change, unit_cost, note)
-       VALUES ($1, $2, $3, 'receive', $4, $5, $6)`,
-      [request.user.business_id, item_id, request.user.sub, parsedQty, unitCost, String(note || '').trim()]
-    );
-    await client.query('COMMIT');
-    return formatItem(upd.rows[0]);
-  } catch (err) {
-    await client.query('ROLLBACK');
-    throw err;
-  } finally {
-    client.release();
+    return formatItem(res.rows[0]);
   }
-});
+);
 
-// --- 3. Customers ---
+app.post(
+  '/api/stock/receive',
+  { preValidation: [app.authenticate] },
+  async (request, reply) => {
+    if (!requireStockRole(request, reply)) return;
+    const { item_id, qty, cost, note } = request.body || {};
+    const parsedQty = Number(qty);
+    if (!item_id || !parsedQty || parsedQty <= 0) {
+      return reply.code(400).send({
+        error: 'bad_request',
+        message: 'Valid item_id and positive qty are required.',
+      });
+    }
+    const unitCostDec = centsToDbDecimal(rupeesToCents(cost));
+    const userId = request.user.sub;
+
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      const upd = await client.query(
+        `UPDATE items
+         SET stock_qty = stock_qty + $1,
+             cost = $2,
+             updated_at = NOW()
+         WHERE id = $3 AND user_id = $4
+         RETURNING *`,
+        [parsedQty, unitCostDec, item_id, userId]
+      );
+      if (upd.rowCount === 0) {
+        await client.query('ROLLBACK');
+        return reply.code(404).send({ error: 'not_found', message: 'Item not found.' });
+      }
+      await client.query(
+        `INSERT INTO stock_movements (business_id, item_id, user_id, movement_type, qty_change, unit_cost, note)
+         VALUES ($1, $2, $3, 'receive', $4, $5, $6)`,
+        [
+          request.user.business_id,
+          item_id,
+          userId,
+          parsedQty,
+          unitCostDec,
+          String(note || '').trim(),
+        ]
+      );
+      await client.query('COMMIT');
+      return formatItem(upd.rows[0]);
+    } catch (err) {
+      await client.query('ROLLBACK');
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+);
+
+// --- 3. Customers (Scoped by user_id) ---
 app.get('/api/customers', { preValidation: [app.authenticate] }, async (request) => {
   const q = String(request.query?.q || '').trim();
-  const businessId = request.user.business_id;
+  const userId = request.user.sub;
   const res = q
     ? await pool.query(
         `SELECT * FROM customers
-         WHERE business_id = $1 AND (name ILIKE $2 OR phone ILIKE $2 OR tin ILIKE $2)
+         WHERE user_id = $1 AND (name ILIKE $2 OR phone ILIKE $2 OR tin ILIKE $2)
          ORDER BY name ASC LIMIT 200`,
-        [businessId, `%${q}%`]
+        [userId, `%${q}%`]
       )
     : await pool.query(
-        `SELECT * FROM customers WHERE business_id = $1 ORDER BY name ASC LIMIT 200`,
-        [businessId]
+        `SELECT * FROM customers WHERE user_id = $1 ORDER BY name ASC LIMIT 200`,
+        [userId]
       );
   return res.rows.map((r) => ({
     id: r.id,
     name: r.name,
     phone: r.phone || '',
-    balance: Number(r.balance),
-    credit_limit: Number(r.credit_limit),
+    balance: dbNumericToNumber(r.balance),
+    credit_limit: dbNumericToNumber(r.credit_limit),
     tin: r.tin || '',
   }));
 });
 
-app.post('/api/customers', { preValidation: [app.authenticate] }, async (request, reply) => {
-  const body = request.body || {};
-  const name = String(body.name || '').trim();
-  if (!name) {
-    return reply.code(400).send({ error: 'bad_request', message: 'Customer name is required.' });
-  }
-  const isCashier = request.user.role === 'cashier';
-  const creditLimit = isCashier ? 0 : Math.round(Number(body.credit_limit) || 0);
-  const openingBalance = isCashier ? 0 : Math.round(Number(body.opening_balance) || 0);
+app.post(
+  '/api/customers',
+  { preValidation: [app.authenticate] },
+  async (request, reply) => {
+    const body = request.body || {};
+    const name = String(body.name || '').trim();
+    if (!name) {
+      return reply
+        .code(400)
+        .send({ error: 'bad_request', message: 'Customer name is required.' });
+    }
+    const isCashier = request.user.role === 'cashier';
+    const creditLimitDec = isCashier
+      ? '0.00'
+      : centsToDbDecimal(rupeesToCents(body.credit_limit));
+    const openingBalanceDec = isCashier
+      ? '0.00'
+      : centsToDbDecimal(rupeesToCents(body.opening_balance));
 
-  const res = await pool.query(
-    `INSERT INTO customers (business_id, name, phone, tin, balance, credit_limit)
-     VALUES ($1, $2, $3, $4, $5, $6)
-     RETURNING *`,
-    [
-      request.user.business_id,
-      name,
-      String(body.phone || '').trim(),
-      String(body.tin || '').trim(),
-      openingBalance,
-      creditLimit,
-    ]
+    const res = await pool.query(
+      `INSERT INTO customers (user_id, business_id, name, phone, tin, balance, credit_limit)
+       VALUES ($1, $2, $3, $4, $5, $6, $7)
+       RETURNING *`,
+      [
+        request.user.sub,
+        request.user.business_id,
+        name,
+        String(body.phone || '').trim(),
+        String(body.tin || '').trim(),
+        openingBalanceDec,
+        creditLimitDec,
+      ]
+    );
+    const r = res.rows[0];
+    return reply.code(201).send({
+      id: r.id,
+      name: r.name,
+      phone: r.phone || '',
+      balance: dbNumericToNumber(r.balance),
+      credit_limit: dbNumericToNumber(r.credit_limit),
+      tin: r.tin || '',
+    });
+  }
+);
+
+// --- 4. Sales / Billing (Scoped by user_id, decimal money in Neon) ---
+app.get('/api/sales', { preValidation: [app.authenticate] }, async (request) => {
+  const userId = request.user.sub;
+  const salesRes = await pool.query(
+    `SELECT s.*, c.name AS customer_name, c.phone AS customer_phone
+     FROM sales s
+     LEFT JOIN customers c ON c.id = s.customer_id
+     WHERE s.user_id = $1
+     ORDER BY s.sold_at DESC
+     LIMIT 100`,
+    [userId]
   );
-  const r = res.rows[0];
-  return reply.code(201).send({
-    id: r.id,
-    name: r.name,
-    phone: r.phone || '',
-    balance: Number(r.balance),
-    credit_limit: Number(r.credit_limit),
-    tin: r.tin || '',
-  });
+  if (salesRes.rowCount === 0) return [];
+
+  const saleIds = salesRes.rows.map((r) => r.id);
+  const linesRes = await pool.query(
+    `SELECT * FROM sale_lines WHERE sale_id = ANY($1::uuid[])`,
+    [saleIds]
+  );
+  const payRes = await pool.query(
+    `SELECT * FROM sale_payments WHERE sale_id = ANY($1::uuid[])`,
+    [saleIds]
+  );
+
+  const linesBySale = new Map();
+  for (const l of linesRes.rows) {
+    const arr = linesBySale.get(l.sale_id) || [];
+    arr.push({
+      item_id: l.item_id,
+      item_name: l.item_name,
+      unit_price: dbNumericToNumber(l.unit_price),
+      qty: Number(l.qty),
+      discount: dbNumericToNumber(l.discount),
+      line_total: dbNumericToNumber(l.line_total),
+    });
+    linesBySale.set(l.sale_id, arr);
+  }
+
+  const paysBySale = new Map();
+  for (const p of payRes.rows) {
+    const arr = paysBySale.get(p.sale_id) || [];
+    arr.push({
+      method: p.method,
+      amount: dbNumericToNumber(p.amount),
+      reference: p.reference || '',
+    });
+    paysBySale.set(p.sale_id, arr);
+  }
+
+  return salesRes.rows.map((s) => ({
+    id: s.id,
+    receipt_no: s.receipt_no,
+    tax_invoice_no: s.tax_invoice_no,
+    share_token: s.share_token,
+    bill_discount: dbNumericToNumber(s.bill_discount),
+    total: dbNumericToNumber(s.total),
+    vat_total: dbNumericToNumber(s.vat_total),
+    received: dbNumericToNumber(s.received),
+    change_given: dbNumericToNumber(s.change_given),
+    credit: dbNumericToNumber(s.credit),
+    sold_at: s.sold_at,
+    customer: s.customer_id
+      ? {
+          id: s.customer_id,
+          name: s.customer_name || 'Customer',
+          phone: s.customer_phone || '',
+        }
+      : null,
+    lines: linesBySale.get(s.id) || [],
+    payments: paysBySale.get(s.id) || [],
+  }));
 });
 
-// --- 4. Sales / Billing ---
 app.post('/api/sales', { preValidation: [app.authenticate] }, async (request, reply) => {
   const body = request.body || {};
+  const userId = request.user.sub;
   const businessId = request.user.business_id;
   const clientId = String(body.client_id || '').trim();
   if (!clientId) {
-    return reply.code(400).send({ error: 'bad_request', message: 'client_id is required.' });
+    return reply
+      .code(400)
+      .send({ error: 'bad_request', message: 'client_id is required.' });
   }
 
   const linesInput = Array.isArray(body.lines) ? body.lines : [];
   const paymentsInput = Array.isArray(body.payments) ? body.payments : [];
   if (linesInput.length === 0) {
-    return reply.code(400).send({ error: 'bad_request', message: 'At least one sale line is required.' });
+    return reply
+      .code(400)
+      .send({ error: 'bad_request', message: 'At least one sale line is required.' });
   }
 
   const client = await pool.connect();
@@ -443,11 +713,11 @@ app.post('/api/sales', { preValidation: [app.authenticate] }, async (request, re
         receipt_no: s.receipt_no,
         tax_invoice_no: s.tax_invoice_no,
         share_token: s.share_token,
-        total: Number(s.total),
-        vat_total: Number(s.vat_total),
-        received: Number(s.received),
-        change_given: Number(s.change_given),
-        credit: Number(s.credit),
+        total: dbNumericToNumber(s.total),
+        vat_total: dbNumericToNumber(s.vat_total),
+        received: dbNumericToNumber(s.received),
+        change_given: dbNumericToNumber(s.change_given),
+        credit: dbNumericToNumber(s.credit),
       });
     }
 
@@ -458,38 +728,50 @@ app.post('/api/sales', { preValidation: [app.authenticate] }, async (request, re
     const biz = bizRes.rows[0];
 
     const resolvedLines = [];
-    let grossSubtotal = 0;
-    let lineDiscountSum = 0;
-    let netBeforeBillDisc = 0;
+    let grossSubtotalCents = 0;
+    let lineDiscountSumCents = 0;
+    let netBeforeBillDiscCents = 0;
 
     for (const l of linesInput) {
       const qty = Number(l.qty);
-      const disc = Math.max(0, Math.round(Number(l.discount) || 0));
+      const discCents = Math.max(0, rupeesToCents(l.discount));
       if (!l.item_id || !qty || qty <= 0) {
         await client.query('ROLLBACK');
-        return reply.code(400).send({ error: 'bad_request', message: 'Invalid line item or qty.' });
+        return reply
+          .code(400)
+          .send({ error: 'bad_request', message: 'Invalid line item or qty.' });
       }
       const itemRes = await client.query(
-        `SELECT * FROM items WHERE id = $1 AND business_id = $2 FOR UPDATE`,
-        [l.item_id, businessId]
+        `SELECT * FROM items WHERE id = $1 AND user_id = $2 FOR UPDATE`,
+        [l.item_id, userId]
       );
       if (itemRes.rowCount === 0) {
         await client.query('ROLLBACK');
-        return reply.code(404).send({ error: 'not_found', message: `Item ${l.item_id} not found.` });
+        return reply
+          .code(404)
+          .send({ error: 'not_found', message: `Item ${l.item_id} not found.` });
       }
       const dbItem = itemRes.rows[0];
-      const gross = Math.round(Number(dbItem.price) * qty);
-      const net = Math.max(0, gross - disc);
-      grossSubtotal += gross;
-      lineDiscountSum += disc;
-      netBeforeBillDisc += net;
-      resolvedLines.push({ dbItem, qty, disc, gross, net });
+      const unitPriceCents = rupeesToCents(dbItem.price);
+      const grossCents = Math.round(unitPriceCents * qty);
+      const netCents = Math.max(0, grossCents - discCents);
+      grossSubtotalCents += grossCents;
+      lineDiscountSumCents += discCents;
+      netBeforeBillDiscCents += netCents;
+      resolvedLines.push({
+        dbItem,
+        unitPriceCents,
+        qty,
+        discCents,
+        grossCents,
+        netCents,
+      });
     }
 
-    const billDiscount = Math.max(0, Math.round(Number(body.bill_discount) || 0));
+    const billDiscountCents = Math.max(0, rupeesToCents(body.bill_discount));
     if (request.user.role === 'cashier') {
-      const maxAllowed = Math.round((grossSubtotal * 10) / 100);
-      if (lineDiscountSum + billDiscount > maxAllowed) {
+      const maxAllowed = Math.round((grossSubtotalCents * 10) / 100);
+      if (lineDiscountSumCents + billDiscountCents > maxAllowed) {
         await client.query('ROLLBACK');
         return reply.code(403).send({
           error: 'discount_limit_exceeded',
@@ -498,26 +780,25 @@ app.post('/api/sales', { preValidation: [app.authenticate] }, async (request, re
       }
     }
 
-    // VAT calculation matching mobile app 1:1
-    let vatTotal = 0;
+    let vatTotalCents = 0;
     let totalCents = 0;
-    let remainingBillDisc = Math.min(billDiscount, netBeforeBillDisc);
+    let remainingBillDisc = Math.min(billDiscountCents, netBeforeBillDiscCents);
 
     for (let i = 0; i < resolvedLines.length; i++) {
       const rl = resolvedLines[i];
       let lineBillDisc = 0;
-      if (remainingBillDisc > 0 && netBeforeBillDisc > 0) {
+      if (remainingBillDisc > 0 && netBeforeBillDiscCents > 0) {
         if (i === resolvedLines.length - 1) {
           lineBillDisc = remainingBillDisc;
         } else {
           lineBillDisc = Math.min(
             remainingBillDisc,
-            Math.round((billDiscount * rl.net) / netBeforeBillDisc)
+            Math.round((billDiscountCents * rl.netCents) / netBeforeBillDiscCents)
           );
         }
         remainingBillDisc -= lineBillDisc;
       }
-      const effectiveNet = Math.max(0, rl.net - lineBillDisc);
+      const effectiveNet = Math.max(0, rl.netCents - lineBillDisc);
       const vb = calculateLineVat({
         netCents: effectiveNet,
         vatRegistered: Boolean(biz.vat_registered),
@@ -525,51 +806,62 @@ app.post('/api/sales', { preValidation: [app.authenticate] }, async (request, re
         vatRateBps: Number(biz.vat_rate_bps),
         pricesIncludeVat: Boolean(biz.prices_include_vat),
       });
-      vatTotal += vb.vat;
+      vatTotalCents += vb.vat;
       totalCents += vb.total;
     }
 
     const allowedMethods = new Set(['cash', 'qr', 'card', 'bank', 'credit']);
-    let nonCashNonCredit = 0;
-    let cashPaid = 0;
-    let creditPaid = 0;
+    let nonCashNonCreditCents = 0;
+    let cashPaidCents = 0;
+    let creditPaidCents = 0;
 
     for (const p of paymentsInput) {
       const method = String(p.method || '').toLowerCase();
-      const amount = Math.round(Number(p.amount) || 0);
-      if (!allowedMethods.has(method) || amount <= 0) {
+      const amountCents = rupeesToCents(p.amount);
+      if (!allowedMethods.has(method) || amountCents <= 0) {
         await client.query('ROLLBACK');
-        return reply.code(400).send({ error: 'bad_request', message: 'Invalid payment method or amount.' });
+        return reply.code(400).send({
+          error: 'bad_request',
+          message: 'Invalid payment method or amount.',
+        });
       }
-      if (method === 'cash') cashPaid += amount;
-      else if (method === 'credit') creditPaid += amount;
-      else nonCashNonCredit += amount;
+      if (method === 'cash') cashPaidCents += amountCents;
+      else if (method === 'credit') creditPaidCents += amountCents;
+      else nonCashNonCreditCents += amountCents;
     }
 
     const customerId = body.customer_id || null;
-    if (creditPaid > 0 && !customerId) {
+    if (creditPaidCents > 0 && !customerId) {
       await client.query('ROLLBACK');
-      return reply.code(400).send({ error: 'bad_request', message: 'customer_id is required for credit sales.' });
+      return reply.code(400).send({
+        error: 'bad_request',
+        message: 'customer_id is required for credit sales.',
+      });
     }
-    if (nonCashNonCredit + creditPaid > totalCents) {
+    if (nonCashNonCreditCents + creditPaidCents > totalCents) {
       await client.query('ROLLBACK');
-      return reply.code(400).send({ error: 'bad_request', message: 'Non-cash payments cannot exceed sale total.' });
+      return reply.code(400).send({
+        error: 'bad_request',
+        message: 'Non-cash payments cannot exceed sale total.',
+      });
     }
-    const totalTendered = cashPaid + nonCashNonCredit + creditPaid;
-    if (totalTendered < totalCents) {
+    const totalTenderedCents = cashPaidCents + nonCashNonCreditCents + creditPaidCents;
+    if (totalTenderedCents < totalCents) {
       await client.query('ROLLBACK');
-      return reply.code(400).send({ error: 'bad_request', message: 'Insufficient payment amount.' });
+      return reply
+        .code(400)
+        .send({ error: 'bad_request', message: 'Insufficient payment amount.' });
     }
 
-    const received = cashPaid + nonCashNonCredit;
-    const changeGiven = Math.max(0, totalTendered - totalCents);
+    const receivedCents = cashPaidCents + nonCashNonCreditCents;
+    const changeGivenCents = Math.max(0, totalTenderedCents - totalCents);
 
     const receiptSeq = Number(biz.next_receipt_seq);
     const taxSeq = Number(biz.next_tax_seq);
     const receiptNo = `${biz.invoice_code || 'INV'}-${String(receiptSeq).padStart(4, '0')}`;
     const taxInvoiceNo = biz.vat_registered
-        ? `TAX-${String(taxSeq).padStart(4, '0')}`
-        : null;
+      ? `TAX-${String(taxSeq).padStart(4, '0')}`
+      : null;
 
     await client.query(
       `UPDATE businesses
@@ -589,16 +881,16 @@ app.post('/api/sales', { preValidation: [app.authenticate] }, async (request, re
       [
         businessId,
         clientId,
-        request.user.sub,
+        userId,
         customerId,
         receiptNo,
         taxInvoiceNo,
-        billDiscount,
-        totalCents,
-        vatTotal,
-        received,
-        changeGiven,
-        creditPaid,
+        centsToDbDecimal(billDiscountCents),
+        centsToDbDecimal(totalCents),
+        centsToDbDecimal(vatTotalCents),
+        centsToDbDecimal(receivedCents),
+        centsToDbDecimal(changeGivenCents),
+        centsToDbDecimal(creditPaidCents),
         soldAt,
       ]
     );
@@ -608,19 +900,34 @@ app.post('/api/sales', { preValidation: [app.authenticate] }, async (request, re
       await client.query(
         `INSERT INTO sale_lines (sale_id, item_id, item_name, unit_price, qty, discount, line_total)
          VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-        [sale.id, rl.dbItem.id, rl.dbItem.name, rl.dbItem.price, rl.qty, rl.disc, rl.net]
+        [
+          sale.id,
+          rl.dbItem.id,
+          rl.dbItem.name,
+          centsToDbDecimal(rl.unitPriceCents),
+          rl.qty,
+          centsToDbDecimal(rl.discCents),
+          centsToDbDecimal(rl.netCents),
+        ]
       );
       await client.query(
         `UPDATE items
          SET stock_qty = GREATEST(0, stock_qty - $1),
              updated_at = NOW()
-         WHERE id = $2`,
-        [rl.qty, rl.dbItem.id]
+         WHERE id = $2 AND user_id = $3`,
+        [rl.qty, rl.dbItem.id, userId]
       );
       await client.query(
         `INSERT INTO stock_movements (business_id, item_id, user_id, movement_type, qty_change, unit_cost, note)
          VALUES ($1, $2, $3, 'sale', $4, $5, $6)`,
-        [businessId, rl.dbItem.id, request.user.sub, -rl.qty, rl.dbItem.cost, `Sale ${receiptNo}`]
+        [
+          businessId,
+          rl.dbItem.id,
+          userId,
+          -rl.qty,
+          rl.dbItem.cost,
+          `Sale ${receiptNo}`,
+        ]
       );
     }
 
@@ -628,14 +935,21 @@ app.post('/api/sales', { preValidation: [app.authenticate] }, async (request, re
       await client.query(
         `INSERT INTO sale_payments (sale_id, method, amount, reference)
          VALUES ($1, $2, $3, $4)`,
-        [sale.id, String(p.method).toLowerCase(), Math.round(Number(p.amount)), String(p.reference || '')]
+        [
+          sale.id,
+          String(p.method).toLowerCase(),
+          centsToDbDecimal(rupeesToCents(p.amount)),
+          String(p.reference || ''),
+        ]
       );
     }
 
-    if (creditPaid > 0 && customerId) {
+    if (creditPaidCents > 0 && customerId) {
       await client.query(
-        `UPDATE customers SET balance = balance + $1 WHERE id = $2 AND business_id = $3`,
-        [creditPaid, customerId, businessId]
+        `UPDATE customers
+         SET balance = balance + $1
+         WHERE id = $2 AND user_id = $3`,
+        [centsToDbDecimal(creditPaidCents), customerId, userId]
       );
     }
 
@@ -646,11 +960,11 @@ app.post('/api/sales', { preValidation: [app.authenticate] }, async (request, re
       receipt_no: sale.receipt_no,
       tax_invoice_no: sale.tax_invoice_no,
       share_token: sale.share_token,
-      total: Number(sale.total),
-      vat_total: Number(sale.vat_total),
-      received: Number(sale.received),
-      change_given: Number(sale.change_given),
-      credit: Number(sale.credit),
+      total: dbNumericToNumber(sale.total),
+      vat_total: dbNumericToNumber(sale.vat_total),
+      received: dbNumericToNumber(sale.received),
+      change_given: dbNumericToNumber(sale.change_given),
+      credit: dbNumericToNumber(sale.credit),
     });
   } catch (err) {
     await client.query('ROLLBACK');

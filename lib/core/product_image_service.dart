@@ -1,7 +1,9 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:path_provider/path_provider.dart';
 
 import 'models.dart';
@@ -31,6 +33,37 @@ class ProductImageService {
       },
     ),
   );
+
+  static final ImagePicker _picker = ImagePicker();
+
+  /// Captures a photo from the phone camera or picks one from the gallery,
+  /// compressed to a compact JPEG data URI (`data:image/jpeg;base64,...`)
+  /// so it saves directly in Neon PostgreSQL and syncs to any phone.
+  static Future<String?> pickFromPhone(ImageSource source) async {
+    final xfile = await _picker.pickImage(
+      source: source,
+      maxWidth: 420,
+      maxHeight: 420,
+      imageQuality: 72,
+    );
+    if (xfile == null) return null;
+    final bytes = await xfile.readAsBytes();
+    if (bytes.isEmpty) return null;
+    return 'data:image/jpeg;base64,${base64Encode(bytes)}';
+  }
+
+  /// Decodes a `data:image/...;base64,...` URI into raw image bytes, or `null`.
+  static Uint8List? decodeDataUri(String value) {
+    final trimmed = value.trim();
+    if (!trimmed.startsWith('data:image/')) return null;
+    final commaIdx = trimmed.indexOf(',');
+    if (commaIdx < 0 || commaIdx + 1 >= trimmed.length) return null;
+    try {
+      return base64Decode(trimmed.substring(commaIdx + 1));
+    } catch (_) {
+      return null;
+    }
+  }
 
   /// Looks up a product barcode across Open Food / Beauty / Products Facts.
   /// Returns an image URL and optional suggested product name if found.
@@ -259,6 +292,11 @@ class ProductImageService {
   }) async {
     final trimmed = remoteUrl.trim();
     if (trimmed.isEmpty) return '';
+
+    // Base64 data URIs from phone camera/gallery are already self-contained and stored in Neon.
+    if (trimmed.startsWith('data:image/')) {
+      return trimmed;
+    }
 
     String resolvedPath = trimmed;
 
