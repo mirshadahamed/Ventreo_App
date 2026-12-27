@@ -319,8 +319,8 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                         onChanged: (_) => setState(() {}),
                         decoration: const InputDecoration(
                           labelText: 'Server Base URL',
-                          hintText: 'http://192.168.8.130:3001',
-                          helperText: 'LAN IP or Cloud HTTPS URL (without /api)',
+                          hintText: 'https://ventro-api.vercel.app',
+                          helperText: 'Cloud HTTPS or LAN URL (without /api)',
                           prefixIcon: Icon(Icons.link),
                         ),
                         validator: (v) {

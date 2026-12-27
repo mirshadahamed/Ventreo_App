@@ -110,6 +110,10 @@ function requireStockRole(request, reply) {
 }
 
 // --- Health Check ---
+app.get('/', async () => {
+  return { service: 'Ventro Cloud API', ok: true };
+});
+
 app.get('/api/health', async () => {
   const res = await pool.query('SELECT NOW() AS server_time');
   return {
@@ -974,6 +978,14 @@ app.post('/api/sales', { preValidation: [app.authenticate] }, async (request, re
   }
 });
 
+let readyPromise = null;
+async function ensureReady() {
+  if (!readyPromise) {
+    readyPromise = app.ready();
+  }
+  return readyPromise;
+}
+
 async function start() {
   await migrateAndSeed();
   const port = Number(process.env.PORT) || 3001;
@@ -981,7 +993,11 @@ async function start() {
   await app.listen({ port, host });
 }
 
-start().catch((err) => {
-  app.log.error(err);
-  process.exit(1);
-});
+if (require.main === module) {
+  start().catch((err) => {
+    app.log.error(err);
+    process.exit(1);
+  });
+}
+
+module.exports = { app, ensureReady };

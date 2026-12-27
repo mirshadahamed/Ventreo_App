@@ -26,8 +26,12 @@ class SecureStorageService {
   static const String _storeTaglineKey = 'ventreo_store_tagline';
   static const String _storeAddressKey = 'ventreo_store_address';
   static const String _storeVatNoKey = 'ventreo_store_vat_no';
-  static const String defaultBaseUrl = 'http://192.168.8.130:3001';
-  static const String _legacyPlaceholderUrl = 'http://192.168.1.15:3001';
+  static const String defaultBaseUrl = 'https://ventro-api.vercel.app';
+  static const Set<String> _legacyLanUrls = {
+    'http://192.168.1.15:3001',
+    'http://192.168.8.130:3001',
+    'http://127.0.0.1:3001',
+  };
   static const String defaultSellerPhone = '0769084080';
 
   final FlutterSecureStorage _storage;
@@ -85,7 +89,7 @@ class SecureStorageService {
     final stored = await _storage.read(key: _baseUrlKey);
     if (stored == null || stored.trim().isEmpty) return defaultBaseUrl;
     final normalized = normalizeBaseUrl(stored);
-    if (normalized == _legacyPlaceholderUrl) {
+    if (_legacyLanUrls.contains(normalized)) {
       await _storage.write(key: _baseUrlKey, value: defaultBaseUrl);
       return defaultBaseUrl;
     }

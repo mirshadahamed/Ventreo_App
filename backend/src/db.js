@@ -9,8 +9,8 @@ if (!process.env.DATABASE_URL) {
 const pool = new Pool({
   connectionString: process.env.DATABASE_URL,
   ssl: { rejectUnauthorized: false },
-  max: 10,
-  idleTimeoutMillis: 30000,
+  max: process.env.VERCEL ? 3 : 10,
+  idleTimeoutMillis: 15000,
   connectionTimeoutMillis: 10000,
 });
 
