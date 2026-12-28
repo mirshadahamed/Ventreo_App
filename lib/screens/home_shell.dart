@@ -70,10 +70,6 @@ class _HomeShellState extends ConsumerState<HomeShell> {
                     ),
                   ],
                 ),
-                Text(
-                  'Server: ${auth.baseUrl}',
-                  style: Theme.of(ctx).textTheme.bodySmall,
-                ),
                 if (business.vatRegistered) ...[
                   const SizedBox(height: 6),
                   Text(
@@ -233,7 +229,6 @@ class _HomeShellState extends ConsumerState<HomeShell> {
         selectedIcon: Icons.more_horiz_rounded,
         body: _MoreTab(
           onEditReceipt: () => _editReceiptProfileDialog(business),
-          onAccount: _showAccountSheet,
         ),
       ),
     ];
@@ -379,10 +374,9 @@ class _TabSpec {
 }
 
 class _MoreTab extends ConsumerWidget {
-  const _MoreTab({required this.onEditReceipt, required this.onAccount});
+  const _MoreTab({required this.onEditReceipt});
 
   final VoidCallback onEditReceipt;
-  final VoidCallback onAccount;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -455,16 +449,8 @@ class _MoreTab extends ConsumerWidget {
           onTap: () => showBluetoothPrinterSheet(context),
         ),
         _MoreTile(
-          icon: Icons.dns_outlined,
-          title: auth.isDemo
-              ? 'Server (Offline Preview)'
-              : 'Neon PostgreSQL Connected',
-          subtitle: '${auth.baseUrl} • ${auth.isDemo ? 'Demo' : 'Live DB'}',
-          onTap: onAccount,
-        ),
-        _MoreTile(
           icon: auth.isDemo ? Icons.login_rounded : Icons.logout_rounded,
-          title: auth.isDemo ? 'Connect to Server (Sign In)' : 'Sign Out',
+          title: auth.isDemo ? 'Sign In' : 'Sign Out',
           subtitle: auth.isDemo ? 'Currently in preview mode' : user.email,
           onTap: () => ref.read(authProvider.notifier).logout(),
         ),

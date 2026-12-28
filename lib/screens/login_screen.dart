@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../core/api_client.dart';
 import '../core/app_theme.dart';
 import '../providers/auth_provider.dart';
 
@@ -13,7 +14,6 @@ class LoginScreen extends ConsumerStatefulWidget {
 
 class _LoginScreenState extends ConsumerState<LoginScreen> {
   final _formKey = GlobalKey<FormState>();
-  late final TextEditingController _baseUrlController;
   final TextEditingController _nameController = TextEditingController();
   final TextEditingController _storeController = TextEditingController();
   final TextEditingController _phoneController = TextEditingController();
@@ -23,18 +23,9 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
 
   bool _isRegisterMode = false;
   bool _obscurePassword = true;
-  bool _showServerField = false;
-
-  @override
-  void initState() {
-    super.initState();
-    final initialUrl = ref.read(authProvider).baseUrl;
-    _baseUrlController = TextEditingController(text: initialUrl);
-  }
 
   @override
   void dispose() {
-    _baseUrlController.dispose();
     _nameController.dispose();
     _storeController.dispose();
     _phoneController.dispose();
@@ -57,7 +48,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
 
     if (_isRegisterMode) {
       await notifier.register(
-        baseUrl: _baseUrlController.text.trim(),
+        baseUrl: SecureStorageService.defaultBaseUrl,
         name: _nameController.text.trim(),
         businessName: _storeController.text.trim(),
         phone: _phoneController.text.trim(),
@@ -67,7 +58,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
       );
     } else {
       await notifier.login(
-        baseUrl: _baseUrlController.text.trim(),
+        baseUrl: SecureStorageService.defaultBaseUrl,
         email: _emailController.text.trim(),
         password: _passwordController.text,
       );
@@ -273,70 +264,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                         return null;
                       },
                     ),
-                    const SizedBox(height: 12),
-                    InkWell(
-                      borderRadius: BorderRadius.circular(8),
-                      onTap: () {
-                        setState(() => _showServerField = !_showServerField);
-                      },
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(vertical: 6),
-                        child: Row(
-                          children: [
-                            const Icon(
-                              Icons.dns_outlined,
-                              size: 18,
-                              color: AppColors.primaryDeep,
-                            ),
-                            const SizedBox(width: 8),
-                            Expanded(
-                              child: Text(
-                                'Server: ${_baseUrlController.text.trim()}',
-                                style: const TextStyle(
-                                  fontSize: 12.5,
-                                  color: AppColors.primaryDeep,
-                                  fontWeight: FontWeight.w600,
-                                ),
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                            ),
-                            Icon(
-                              _showServerField
-                                  ? Icons.expand_less
-                                  : Icons.expand_more,
-                              size: 20,
-                              color: AppColors.primaryDeep,
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                    if (_showServerField) ...[
-                      const SizedBox(height: 8),
-                      TextFormField(
-                        controller: _baseUrlController,
-                        keyboardType: TextInputType.url,
-                        onChanged: (_) => setState(() {}),
-                        decoration: const InputDecoration(
-                          labelText: 'Server Base URL',
-                          hintText: 'https://ventro-api.vercel.app',
-                          helperText: 'Cloud HTTPS or LAN URL (without /api)',
-                          prefixIcon: Icon(Icons.link),
-                        ),
-                        validator: (v) {
-                          final trimmed = v?.trim() ?? '';
-                          if (trimmed.isEmpty) {
-                            return 'Enter server Base URL';
-                          }
-                          if (!trimmed.startsWith('http://') &&
-                              !trimmed.startsWith('https://')) {
-                            return 'Must start with http:// or https://';
-                          }
-                          return null;
-                        },
-                      ),
-                    ],
-                    const SizedBox(height: 20),
+                    const SizedBox(height: 22),
                     DecoratedBox(
                       decoration: BoxDecoration(
                         gradient: AppColors.brand,
