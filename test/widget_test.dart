@@ -202,5 +202,67 @@ void main() {
       final decoded = ProductImageService.decodeDataUri(sample);
       expect(decoded, [1, 2, 3, 4]);
     });
+
+    test('general retail image & category helpers filter SVGs and clean breadcrumbs', () {
+      expect(
+        ProductImageService.validImageUrl(
+          'https://upload.wikimedia.org/wikipedia/commons/thumb/a/ac/USB_icon.svg/500px-USB_icon.svg.png',
+        ),
+        isNull,
+      );
+      expect(
+        ProductImageService.validImageUrl(
+          'https://upload.wikimedia.org/wikipedia/commons/thumb/e/e6/USB-C_plug.jpg/500px-USB-C_plug.jpg',
+        ),
+        isNotNull,
+      );
+      expect(
+        ProductImageService.cleanCategoryLabel(
+          'Electronics > Power > Batteries',
+        ),
+        'Batteries',
+      );
+      expect(
+        ProductImageService.cleanCategoryLabel(
+          'Office Supplies > Writing Instruments > Pens & Pencils',
+        ),
+        'Pens & Pencils',
+      );
+      expect(
+        ProductImageService.cleanCategoryLabel('en:stationery, Ballpoint pens'),
+        'Stationery',
+      );
+
+      final biz = BusinessConfig.fromJson({});
+      expect(biz.name, 'Ventro Store');
+      expect(biz.tagline, 'Retail & General Store');
+    });
+
+    test('formats Sri Lankan retail titles, HTML entities, and selling prices', () {
+      expect(
+        ProductImageService.formatRetailTitle(
+          'ATLAS A4 SINGLE RULED 40 PAGE',
+        ),
+        'Atlas A4 Single Ruled 40 Page',
+      );
+      expect(
+        ProductImageService.formatRetailTitle(
+          'Atlas A5 &#8211; practical book &#8211; 80pgs',
+        ),
+        'Atlas A5 - practical book - 80pgs',
+      );
+      expect(
+        ProductImageService.cleanCategoryLabel('STATIONARY'),
+        'Stationery',
+      );
+      expect(
+        ProductImageService.convertPriceToLkrCents(110.0, currency: 'LKR'),
+        11000,
+      );
+      expect(
+        ProductImageService.convertPriceToLkrCents(3.30, currency: 'CAD'),
+        71000,
+      );
+    });
   });
 }

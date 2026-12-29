@@ -182,7 +182,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                         controller: _storeController,
                         textInputAction: TextInputAction.next,
                         decoration: const InputDecoration(
-                          labelText: 'Store / Supermarket Name *',
+                          labelText: 'Store / Business Name *',
                           prefixIcon: Icon(Icons.storefront_outlined),
                         ),
                         validator: (v) => v == null || v.trim().isEmpty

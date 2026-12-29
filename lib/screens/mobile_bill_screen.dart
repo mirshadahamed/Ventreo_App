@@ -6,6 +6,7 @@ import '../core/api_client.dart';
 import '../core/models.dart';
 import '../core/money.dart';
 import '../core/printer_service.dart';
+import '../core/product_image_service.dart';
 import '../core/receipt_pdf_service.dart';
 import '../providers/auth_provider.dart';
 import '../providers/cart_provider.dart';
@@ -52,38 +53,282 @@ class _MobileBillScreenState extends ConsumerState<MobileBillScreen> {
     );
     if (code == null || code.isEmpty || !mounted) return;
 
-    final isDemo = ref.read(authProvider).isDemo;
+    final auth = ref.read(authProvider);
+    final isDemo = auth.isDemo;
+    final canManageStock = auth.user?.role.canManageStock ?? false;
+
     if (isDemo) {
       final item = ref
           .read(itemsProvider)
           .items
           .where((i) => i.barcode == code)
           .firstOrNull;
-      if (item == null) {
+      if (item != null) {
+        ref.read(cartProvider.notifier).addItem(item);
+        _showSnack('Added ${item.name} (${Money.format(item.price)}) to bill');
+        return;
+      }
+      if (!canManageStock) {
         _showSnack('No item found for barcode $code', isError: true);
         return;
       }
-      ref.read(cartProvider.notifier).addItem(item);
-      _showSnack('Added ${item.name} to bill');
+      setState(() => _scanBusy = true);
+      final lookup = await ProductImageService.lookupByBarcode(code);
+      if (!mounted) return;
+      setState(() => _scanBusy = false);
+      await _openQuickCreateAndBillDialog(code, lookup);
       return;
     }
 
     setState(() => _scanBusy = true);
     try {
-      final item = await ref.read(apiClientProvider).getItemByBarcode(code);
+      final api = ref.read(apiClientProvider);
+      final item = await api.getItemByBarcode(code);
       if (!mounted) return;
-      setState(() => _scanBusy = false);
 
-      if (item == null) {
+      if (item != null) {
+        setState(() => _scanBusy = false);
+        ref.read(itemsProvider.notifier).upsertLocalItem(item);
+        ref.read(cartProvider.notifier).addItem(item);
+        _showSnack('Added ${item.name} (${Money.format(item.price)}) to bill');
+        return;
+      }
+
+      if (!canManageStock) {
+        setState(() => _scanBusy = false);
         _showSnack('No item found for barcode $code', isError: true);
         return;
       }
-      ref.read(cartProvider.notifier).addItem(item);
-      _showSnack('Added ${item.name} to bill');
+
+      final lookup = await ProductImageService.lookupByBarcode(code, api: api);
+      if (!mounted) return;
+      setState(() => _scanBusy = false);
+      await _openQuickCreateAndBillDialog(code, lookup);
     } on ApiException catch (e) {
       if (mounted) setState(() => _scanBusy = false);
       _showSnack(e.message, isError: true);
     }
+  }
+
+  Future<void> _openQuickCreateAndBillDialog(
+    String barcode,
+    BarcodeLookupResult lookup,
+  ) async {
+    final nameCtrl = TextEditingController(text: lookup.suggestedName ?? '');
+    final priceCtrl = TextEditingController(
+      text: (lookup.suggestedPriceCents != null &&
+              lookup.suggestedPriceCents! > 0)
+          ? Money.toInputText(lookup.suggestedPriceCents!)
+          : '',
+    );
+    final categoryCtrl = TextEditingController(
+      text: lookup.suggestedCategory ?? '',
+    );
+    final stockCtrl = TextEditingController(text: '10');
+    final formKey = GlobalKey<FormState>();
+    String selectedImage = lookup.imageUrl ?? '';
+    bool saving = false;
+
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) {
+        return StatefulBuilder(
+          builder: (ctx, setDialogState) {
+            return AlertDialog(
+              title: Text(
+                lookup.hasData ? 'Barcode Product Found' : 'New Barcode $barcode',
+              ),
+              content: SizedBox(
+                width: 380,
+                child: Form(
+                  key: formKey,
+                  child: SingleChildScrollView(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (selectedImage.isNotEmpty) ...[
+                          Container(
+                            height: 110,
+                            width: double.infinity,
+                            padding: const EdgeInsets.all(8),
+                            decoration: BoxDecoration(
+                              color: AppColors.background,
+                              borderRadius: BorderRadius.circular(14),
+                              border: Border.all(color: AppColors.line),
+                            ),
+                            child: Image.network(
+                              selectedImage,
+                              fit: BoxFit.contain,
+                              headers: const {
+                                'User-Agent': ProductImageService.userAgent,
+                              },
+                              errorBuilder: (_, _, _) => const Icon(
+                                Icons.inventory_2_outlined,
+                                size: 42,
+                                color: AppColors.primary,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(height: 12),
+                        ],
+                        TextFormField(
+                          controller: nameCtrl,
+                          decoration: const InputDecoration(
+                            labelText: 'Item Name *',
+                          ),
+                          validator: (v) => v == null || v.trim().isEmpty
+                              ? 'Name is required'
+                              : null,
+                        ),
+                        const SizedBox(height: 10),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: TextFormField(
+                                controller: priceCtrl,
+                                keyboardType:
+                                    const TextInputType.numberWithOptions(
+                                  decimal: true,
+                                ),
+                                decoration: const InputDecoration(
+                                  labelText: 'Sell Price (Rs.) *',
+                                ),
+                                validator: (v) => Money.parseRupeesToCents(
+                                          v ?? '',
+                                          allowZero: false,
+                                        ) ==
+                                        null
+                                    ? 'Invalid price'
+                                    : null,
+                              ),
+                            ),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: TextFormField(
+                                controller: stockCtrl,
+                                keyboardType:
+                                    const TextInputType.numberWithOptions(
+                                  decimal: true,
+                                ),
+                                decoration: const InputDecoration(
+                                  labelText: 'Opening Stock',
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 10),
+                        TextFormField(
+                          controller: categoryCtrl,
+                          decoration: const InputDecoration(
+                            labelText: 'Category',
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: saving ? null : () => Navigator.of(ctx).pop(),
+                  child: const Text('Cancel'),
+                ),
+                FilledButton.icon(
+                  onPressed: saving
+                      ? null
+                      : () async {
+                          if (!formKey.currentState!.validate()) return;
+                          setDialogState(() => saving = true);
+                          try {
+                            final priceCents =
+                                Money.parseRupeesToCents(priceCtrl.text)!;
+                            final opening = QtyHelper.round3(
+                              double.tryParse(stockCtrl.text.trim()) ?? 10,
+                            );
+                            if (selectedImage.isEmpty) {
+                              final imgs =
+                                  await ProductImageService.searchImages(
+                                name: nameCtrl.text.trim(),
+                                skipBarcodeLookup: true,
+                                limit: 1,
+                              );
+                              if (imgs.isNotEmpty) selectedImage = imgs.first;
+                            }
+
+                            final isDemo = ref.read(authProvider).isDemo;
+                            Item created;
+                            if (isDemo) {
+                              created = Item(
+                                id: 'demo-${DateTime.now().millisecondsSinceEpoch}',
+                                name: nameCtrl.text.trim(),
+                                price: priceCents,
+                                cost: 0,
+                                barcode: barcode,
+                                sku: '',
+                                category: categoryCtrl.text.trim(),
+                                unit: lookup.suggestedUnit ?? 'pcs',
+                                stockQty: opening,
+                                reorderLevel: 5,
+                                taxable: true,
+                                imageUrl: selectedImage,
+                              );
+                            } else {
+                              created = await ref
+                                  .read(apiClientProvider)
+                                  .createItem(
+                                    name: nameCtrl.text.trim(),
+                                    priceCents: priceCents,
+                                    costCents: 0,
+                                    barcode: barcode,
+                                    category: categoryCtrl.text.trim(),
+                                    unit: lookup.suggestedUnit ?? 'pcs',
+                                    openingStock: opening,
+                                    imageUrl: selectedImage,
+                                  );
+                            }
+
+                            if (selectedImage.isNotEmpty) {
+                              final cached =
+                                  await ProductImageService.persistItemImage(
+                                itemId: created.id,
+                                barcode: created.barcode,
+                                remoteUrl: selectedImage,
+                              );
+                              created = created.copyWith(imageUrl: cached);
+                            }
+
+                            ref
+                                .read(itemsProvider.notifier)
+                                .upsertLocalItem(created);
+                            ref.read(cartProvider.notifier).addItem(created);
+                            if (ctx.mounted) Navigator.of(ctx).pop();
+                            _showSnack(
+                              'Added ${created.name} (${Money.format(created.price)}) to bill',
+                            );
+                          } on ApiException catch (e) {
+                            setDialogState(() => saving = false);
+                            _showSnack(e.message, isError: true);
+                          }
+                        },
+                  icon: saving
+                      ? const SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: Colors.white,
+                          ),
+                        )
+                      : const Icon(Icons.add_shopping_cart_rounded, size: 18),
+                  label: const Text('Save & Add to Bill'),
+                ),
+              ],
+            );
+          },
+        );
+      },
+    );
   }
 
   Future<void> _openCustomerPicker() async {

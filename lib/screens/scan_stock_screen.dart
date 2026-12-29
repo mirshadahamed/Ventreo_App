@@ -318,43 +318,119 @@ class _ScanStockScreenState extends ConsumerState<ScanStockScreen> {
     bool userPickedImage = selectedImageUrl.isNotEmpty;
     Timer? debounceTimer;
     bool initialFetchStarted = false;
+    String lastLookedUpBarcode = '';
+    bool autoFilledName = false;
+    bool autoFilledPrice = false;
+    bool autoFilledCategory = false;
 
     await showDialog<void>(
       context: context,
       builder: (ctx) {
         return StatefulBuilder(
           builder: (ctx, setDialogState) {
-            Future<void> autoFetchImages({bool forceSelectFirst = false}) async {
+            Future<void> autoFetchImages({
+              bool forceSelectFirst = false,
+              bool barcodeChanged = false,
+            }) async {
               final qName = nameCtrl.text.trim();
               final qCode = barcodeCtrl.text.trim();
               if (qName.length < 2 && qCode.length < 6) return;
               if (!ctx.mounted) return;
               setDialogState(() => fetchingImage = true);
 
-              if (qCode.length >= 8 && qName.isEmpty) {
-                final lookup =
-                    await ProductImageService.lookupByBarcode(qCode);
-                if (!ctx.mounted) return;
-                if (lookup.suggestedName != null &&
-                    lookup.suggestedName!.isNotEmpty &&
-                    nameCtrl.text.trim().isEmpty) {
-                  nameCtrl.text = lookup.suggestedName!;
+              final api = ref.read(authProvider).isDemo
+                  ? null
+                  : ref.read(apiClientProvider);
+              final mergedUrls = <String>[
+                for (final existingUrl in candidateUrls)
+                  if (existingUrl.startsWith('data:image/')) existingUrl,
+              ];
+
+              void addCandidate(String url) {
+                if (url.isNotEmpty && !mergedUrls.contains(url)) {
+                  mergedUrls.add(url);
                 }
               }
 
-              final urls = await ProductImageService.searchImages(
-                name: nameCtrl.text.trim(),
-                barcode: qCode,
-              );
+              final shouldLookupBarcode = qCode.length >= 6 &&
+                  (barcodeChanged ||
+                      qCode != lastLookedUpBarcode ||
+                      (qName.isEmpty && candidateUrls.isEmpty));
+
+              if (shouldLookupBarcode) {
+                lastLookedUpBarcode = qCode;
+                final lookup = await ProductImageService.lookupByBarcode(
+                  qCode,
+                  api: api,
+                );
+                if (!ctx.mounted) return;
+
+                if (lookup.suggestedName != null &&
+                    lookup.suggestedName!.isNotEmpty &&
+                    (nameCtrl.text.trim().isEmpty || autoFilledName)) {
+                  nameCtrl.text = lookup.suggestedName!;
+                  autoFilledName = true;
+                }
+                if (lookup.suggestedPriceCents != null &&
+                    lookup.suggestedPriceCents! > 0 &&
+                    (priceCtrl.text.trim().isEmpty || autoFilledPrice)) {
+                  priceCtrl.text = Money.toInputText(
+                    lookup.suggestedPriceCents!,
+                  );
+                  autoFilledPrice = true;
+                }
+                if (lookup.suggestedCategory != null &&
+                    lookup.suggestedCategory!.isNotEmpty &&
+                    (categoryCtrl.text.trim().isEmpty || autoFilledCategory)) {
+                  categoryCtrl.text = lookup.suggestedCategory!;
+                  autoFilledCategory = true;
+                }
+                if (!isEdit &&
+                    lookup.suggestedUnit != null &&
+                    QtyHelper.supportedUnits.contains(lookup.suggestedUnit)) {
+                  unit = lookup.suggestedUnit!;
+                }
+                for (final img in lookup.images) {
+                  addCandidate(img);
+                }
+
+                // Supplement with general name image search if barcode had <2 images
+                final effectiveName = nameCtrl.text.trim();
+                if (mergedUrls.length < 2 && effectiveName.length >= 2) {
+                  final extra = await ProductImageService.searchImages(
+                    name: effectiveName,
+                    skipBarcodeLookup: true,
+                  );
+                  for (final img in extra) {
+                    addCandidate(img);
+                  }
+                }
+              } else if (qName.length >= 2) {
+                final urls = await ProductImageService.searchImages(
+                  name: qName,
+                  barcode: qCode,
+                  skipBarcodeLookup: qCode == lastLookedUpBarcode,
+                  api: api,
+                );
+                for (final img in urls) {
+                  addCandidate(img);
+                }
+              }
+
               if (!ctx.mounted) return;
               setDialogState(() {
                 fetchingImage = false;
-                if (urls.isNotEmpty) {
-                  candidateUrls = urls;
+                if (mergedUrls.isNotEmpty) {
+                  candidateUrls = mergedUrls;
                   if (forceSelectFirst ||
                       !userPickedImage ||
                       selectedImageUrl.isEmpty) {
-                    selectedImageUrl = urls.first;
+                    final firstWeb = mergedUrls.firstWhere(
+                      (u) => !u.startsWith('data:image/'),
+                      orElse: () => mergedUrls.first,
+                    );
+                    selectedImageUrl =
+                        forceSelectFirst ? firstWeb : mergedUrls.first;
                   }
                 }
               });
@@ -365,15 +441,19 @@ class _ScanStockScreenState extends ConsumerState<ScanStockScreen> {
               if (selectedImageUrl.isEmpty &&
                   (initialBarcode.trim().length >= 6 ||
                       nameCtrl.text.trim().length >= 2)) {
-                Future.microtask(autoFetchImages);
+                Future.microtask(
+                  () => autoFetchImages(
+                    barcodeChanged: initialBarcode.trim().length >= 6,
+                  ),
+                );
               }
             }
 
-            void onSearchInputChanged() {
+            void onSearchInputChanged({bool barcodeChanged = false}) {
               debounceTimer?.cancel();
               debounceTimer = Timer(
                 const Duration(milliseconds: 650),
-                autoFetchImages,
+                () => autoFetchImages(barcodeChanged: barcodeChanged),
               );
             }
 
@@ -422,7 +502,10 @@ class _ScanStockScreenState extends ConsumerState<ScanStockScreen> {
                         const SizedBox(height: 12),
                         TextFormField(
                           controller: nameCtrl,
-                          onChanged: (_) => onSearchInputChanged(),
+                          onChanged: (_) {
+                            autoFilledName = false;
+                            onSearchInputChanged();
+                          },
                           decoration: const InputDecoration(
                             labelText: 'Item Name *',
                           ),
@@ -436,6 +519,7 @@ class _ScanStockScreenState extends ConsumerState<ScanStockScreen> {
                             Expanded(
                               child: TextFormField(
                                 controller: priceCtrl,
+                                onChanged: (_) => autoFilledPrice = false,
                                 keyboardType:
                                     const TextInputType.numberWithOptions(
                                   decimal: true,
@@ -474,7 +558,8 @@ class _ScanStockScreenState extends ConsumerState<ScanStockScreen> {
                         const SizedBox(height: 10),
                         TextFormField(
                           controller: barcodeCtrl,
-                          onChanged: (_) => onSearchInputChanged(),
+                          onChanged: (_) =>
+                              onSearchInputChanged(barcodeChanged: true),
                           decoration: InputDecoration(
                             labelText: 'Barcode',
                             suffixIcon: IconButton(
@@ -487,7 +572,10 @@ class _ScanStockScreenState extends ConsumerState<ScanStockScreen> {
                                 );
                                 if (scanned != null && scanned.isNotEmpty) {
                                   barcodeCtrl.text = scanned;
-                                  autoFetchImages();
+                                  autoFetchImages(
+                                    forceSelectFirst: true,
+                                    barcodeChanged: true,
+                                  );
                                 }
                               },
                             ),
@@ -538,6 +626,7 @@ class _ScanStockScreenState extends ConsumerState<ScanStockScreen> {
                             Expanded(
                               child: TextFormField(
                                 controller: categoryCtrl,
+                                onChanged: (_) => autoFilledCategory = false,
                                 decoration: const InputDecoration(
                                   labelText: 'Category',
                                 ),
@@ -600,6 +689,12 @@ class _ScanStockScreenState extends ConsumerState<ScanStockScreen> {
                                 name: nameCtrl.text.trim(),
                                 barcode: barcodeCtrl.text.trim(),
                                 limit: 1,
+                                skipBarcodeLookup:
+                                    barcodeCtrl.text.trim() ==
+                                        lastLookedUpBarcode,
+                                api: ref.read(authProvider).isDemo
+                                    ? null
+                                    : ref.read(apiClientProvider),
                               );
                               if (autoUrls.isNotEmpty) {
                                 selectedImageUrl = autoUrls.first;

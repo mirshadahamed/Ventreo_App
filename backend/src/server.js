@@ -10,7 +10,7 @@ const { migrateAndSeed } = require('./migrate');
 
 const app = Fastify({
   logger: true,
-  bodyLimit: 10 * 1024 * 1024, // 10 MB for Base64 camera/gallery product photos
+  bodyLimit: 4 * 1024 * 1024, // 4 MB (within Vercel Function 4.5 MB payload limit)
 });
 
 app.register(cors, { origin: true });
@@ -356,6 +356,341 @@ app.get(
       return reply.code(404).send({ error: 'not_found' });
     }
     return formatItem(res.rows[0]);
+  }
+);
+
+function decodeHtmlEntities(str) {
+  return String(str || '')
+    .replace(/&#8211;|&#8212;|&ndash;|&mdash;/gi, '-')
+    .replace(/&#039;|&#8217;|&apos;/gi, "'")
+    .replace(/&quot;/gi, '"')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&#(\d+);/g, (_, code) => String.fromCharCode(Number(code)))
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+const UPPER_TOKENS = new Set([
+  'A3', 'A4', 'A5', 'A6', 'B5', 'CR', 'EX', 'USB', 'LED', 'LCD',
+  'AA', 'AAA', 'HD', 'GB', 'TB', 'MB', 'ML', 'KG', 'MG', 'MM', 'CM', 'PVC',
+]);
+
+function formatProductTitle(raw) {
+  const clean = decodeHtmlEntities(raw);
+  if (!clean) return '';
+  if (clean !== clean.toUpperCase()) return clean;
+  return clean
+    .split(' ')
+    .map((word) => {
+      const bare = word.replace(/[^A-Z0-9]/gi, '').toUpperCase();
+      if (UPPER_TOKENS.has(bare) || /^\d+[A-Z]{1,4}$/i.test(bare)) {
+        return word.toUpperCase();
+      }
+      if (word.length <= 1) return word.toUpperCase();
+      return word[0].toUpperCase() + word.slice(1).toLowerCase();
+    })
+    .join(' ');
+}
+
+function formatCategoryName(raw) {
+  const clean = decodeHtmlEntities(raw).trim();
+  if (!clean) return '';
+  const upper = clean.toUpperCase();
+  if (upper === 'STATIONARY' || upper === 'STATIONERY') return 'Stationery';
+  if (upper === 'HOUSE HOLD' || upper === 'HOUSEHOLD') return 'Household';
+  return formatProductTitle(clean);
+}
+
+async function fetchWithTimeout(url, options = {}, timeoutMs = 4500) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...options, signal: ctrl.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function lookupMrDealMartBarcode(code) {
+  try {
+    const res = await fetchWithTimeout(
+      `https://mart.mrdeal.lk/product/x/${encodeURIComponent(code)}`,
+      { headers: { 'User-Agent': 'Mozilla/5.0 VentroCatalog/1.0' } }
+    );
+    if (!res.ok) return null;
+    const html = await res.text();
+    if (
+      html.includes('<title>Server Error</title>') ||
+      html.includes('<title>Not Found</title>')
+    ) {
+      return null;
+    }
+
+    let rawTitle = '';
+    const h3Match = html.match(
+      /<h3[^>]*class="wrapper-heading"[^>]*>[\s\S]*?<a[^>]*>([\s\S]*?)<\/a>/i
+    );
+    if (h3Match) {
+      rawTitle = h3Match[1].replace(/<[^>]+>/g, '');
+    } else {
+      const ogTitle = html.match(
+        /<meta\s+property="og:title"\s+content="([^"|]+)/i
+      );
+      if (ogTitle) rawTitle = ogTitle[1];
+    }
+    const name = formatProductTitle(rawTitle);
+    if (!name) return null;
+
+    let imageUrl = '';
+    const ogImg = html.match(/<meta\s+property="og:image"\s+content="([^"]+)"/i);
+    if (
+      ogImg &&
+      ogImg[1].startsWith('http') &&
+      !ogImg[1].toLowerCase().includes('logo') &&
+      !ogImg[1].toLowerCase().includes('no_image')
+    ) {
+      imageUrl = ogImg[1].trim();
+    }
+
+    let price = 0;
+    const priceMatch = html.match(
+      /<span\s+class="new-price">\s*(?:LKR|Rs\.?)\s*([0-9,]+(?:\.[0-9]+)?)\s*<\/span>/i
+    );
+    if (priceMatch) {
+      const parsed = Number(priceMatch[1].replace(/,/g, ''));
+      if (Number.isFinite(parsed) && parsed > 0) {
+        price = Number(parsed.toFixed(2));
+      }
+    }
+
+    let category = '';
+    const catMatch = html.match(
+      /Category\s*:\s*<span[^>]*>\s*<a[^>]*>([^<]+)<\/a>/i
+    );
+    if (catMatch) {
+      category = formatCategoryName(catMatch[1]);
+    }
+
+    return {
+      name,
+      price,
+      category,
+      unit: 'pcs',
+      image_url: imageUrl,
+      images: imageUrl ? [imageUrl] : [],
+    };
+  } catch (_err) {
+    return null;
+  }
+}
+
+async function lookupAcisBookstoreBarcode(code) {
+  try {
+    const res = await fetchWithTimeout(
+      `https://acisbookstore.com/wp-json/wc/store/v1/products?search=${encodeURIComponent(code)}&per_page=5`,
+      { headers: { Accept: 'application/json' } }
+    );
+    if (!res.ok) return null;
+    const list = await res.json();
+    if (!Array.isArray(list) || list.length === 0) return null;
+
+    const exact =
+      list.find(
+        (p) =>
+          String(p?.sku || '').trim() === code ||
+          String(p?.global_unique_id || '').trim() === code
+      ) || list[0];
+    if (!exact) return null;
+
+    const name = formatProductTitle(exact.name || '');
+    if (!name) return null;
+
+    let price = 0;
+    const rawMinor = Number(exact.prices?.price ?? exact.prices?.regular_price ?? 0);
+    const minorUnit = Number(exact.prices?.currency_minor_unit ?? 2);
+    if (Number.isFinite(rawMinor) && rawMinor > 0) {
+      price = Number((rawMinor / Math.pow(10, minorUnit)).toFixed(2));
+    }
+
+    const images = Array.isArray(exact.images)
+      ? exact.images
+          .map((img) => String(img?.src || '').trim())
+          .filter((u) => u.startsWith('http'))
+      : [];
+
+    const rawCat = Array.isArray(exact.categories) && exact.categories.length > 0
+      ? exact.categories[0]?.name
+      : 'Stationery';
+
+    return {
+      name,
+      price,
+      category: formatCategoryName(rawCat || 'Stationery'),
+      unit: 'pcs',
+      image_url: images[0] || '',
+      images,
+    };
+  } catch (_err) {
+    return null;
+  }
+}
+
+async function lookupJoyFoodCityBarcode(code) {
+  try {
+    const homeRes = await fetchWithTimeout('https://joyfoodcity.lk/', {
+      headers: { 'User-Agent': 'Mozilla/5.0 VentroCatalog/1.0' },
+    });
+    if (!homeRes.ok) return null;
+    const setCookies =
+      typeof homeRes.headers.getSetCookie === 'function'
+        ? homeRes.headers.getSetCookie()
+        : [homeRes.headers.get('set-cookie') || ''];
+    const cookieHeader = setCookies
+      .map((c) => String(c || '').split(';')[0])
+      .filter(Boolean)
+      .join('; ');
+    const homeHtml = await homeRes.text();
+    const tokenMatch = homeHtml.match(/name="token"\s+value="([^"]+)"/i);
+    if (!tokenMatch) return null;
+
+    const form = new URLSearchParams();
+    form.set('token', tokenMatch[1]);
+    form.set('filters[query]', code);
+
+    const searchRes = await fetchWithTimeout(
+      'https://joyfoodcity.lk/shop/search',
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+          'X-Requested-With': 'XMLHttpRequest',
+          Cookie: cookieHeader,
+          'User-Agent': 'Mozilla/5.0 VentroCatalog/1.0',
+        },
+        body: form.toString(),
+      }
+    );
+    if (!searchRes.ok) return null;
+    const data = await searchRes.json();
+    const products = Array.isArray(data?.products) ? data.products : [];
+    const match = products.find((p) => {
+      const pCode = String(p?.code || '').trim();
+      return pCode === code || pCode.startsWith(`${code}-`);
+    });
+    if (!match) return null;
+
+    const name = formatProductTitle(match.name || '');
+    if (!name) return null;
+
+    const promo = Number(match.promo_price || 0);
+    const base = Number(match.price || 0);
+    const rawPrice = promo > 0 ? promo : base;
+    const price =
+      Number.isFinite(rawPrice) && rawPrice > 0
+        ? Number(rawPrice.toFixed(2))
+        : 0;
+
+    const imgName = String(match.image || '').trim();
+    const imageUrl =
+      imgName && !imgName.toLowerCase().includes('no_image')
+        ? `https://joyfoodcity.lk/assets/uploads/${imgName}`
+        : '';
+
+    return {
+      name,
+      price,
+      category: '',
+      unit: 'pcs',
+      image_url: imageUrl,
+      images: imageUrl ? [imageUrl] : [],
+    };
+  } catch (_err) {
+    return null;
+  }
+}
+
+// Shared product metadata & retail price lookup across Ventro + Sri Lankan retail catalogs
+app.get(
+  '/api/catalog/barcode/:code',
+  { preValidation: [app.authenticate] },
+  async (request, reply) => {
+    const code = String(request.params.code || '').trim();
+    if (!code) {
+      return reply.code(404).send({ error: 'not_found' });
+    }
+    const res = await pool.query(
+      `SELECT name, price, category, unit, image_url
+       FROM items
+       WHERE barcode = $1 AND name <> ''
+       ORDER BY (image_url <> '') DESC, (price > 0) DESC, updated_at DESC
+       LIMIT 1`,
+      [code]
+    );
+
+    let bestName = '';
+    let bestPrice = 0;
+    let bestCategory = '';
+    let bestUnit = 'pcs';
+    const images = [];
+
+    const addImg = (u) => {
+      const s = String(u || '').trim();
+      if (s && !images.includes(s)) images.push(s);
+    };
+
+    if (res.rowCount > 0) {
+      const row = res.rows[0];
+      bestName = row.name || '';
+      bestPrice = dbNumericToNumber(row.price);
+      bestCategory = row.category || '';
+      bestUnit = row.unit || 'pcs';
+      addImg(row.image_url);
+    }
+
+    if (bestName && bestPrice > 0 && images.length > 0) {
+      return {
+        name: bestName,
+        price: bestPrice,
+        category: bestCategory,
+        unit: bestUnit,
+        image_url: images[0],
+        images,
+      };
+    }
+
+    // Query Sri Lankan retail barcode catalogs in parallel for missing metadata/price/photo
+    const [mrDeal, acis, joy] = await Promise.all([
+      lookupMrDealMartBarcode(code),
+      lookupAcisBookstoreBarcode(code),
+      lookupJoyFoodCityBarcode(code),
+    ]);
+
+    for (const src of [mrDeal, acis, joy]) {
+      if (!src) continue;
+      if (!bestName && src.name) bestName = src.name;
+      if (bestPrice <= 0 && src.price > 0) bestPrice = src.price;
+      if (!bestCategory && src.category) bestCategory = src.category;
+      if (Array.isArray(src.images)) {
+        for (const img of src.images) addImg(img);
+      } else if (src.image_url) {
+        addImg(src.image_url);
+      }
+    }
+
+    if (!bestName && images.length === 0 && bestPrice <= 0) {
+      return reply.code(404).send({ error: 'not_found' });
+    }
+
+    return {
+      name: bestName,
+      price: bestPrice,
+      category: bestCategory,
+      unit: bestUnit,
+      image_url: images[0] || '',
+      images,
+    };
   }
 );
 

@@ -76,7 +76,7 @@ class BusinessConfig {
     required this.invoiceCode,
     required this.receiptFooter,
     this.sellerPhone = '0769084080',
-    this.tagline = 'Supermarket & Grocery',
+    this.tagline = 'Retail & General Store',
     this.address = 'Main Street, Colombo',
     this.vatRegNo = '114000000-7000',
   });
@@ -123,7 +123,7 @@ class BusinessConfig {
         (json['vat_reg_no'] ?? json['tin'])?.toString().trim() ?? '';
     return BusinessConfig(
       id: json['id']?.toString() ?? '',
-      name: json['name']?.toString() ?? 'Ventreo Supermarket',
+      name: json['name']?.toString() ?? 'Ventro Store',
       vatRegistered: _asBool(json['vat_registered']),
       vatRateBps: _asInt(json['vat_rate_bps']),
       pricesIncludeVat: _asBool(json['prices_include_vat']),

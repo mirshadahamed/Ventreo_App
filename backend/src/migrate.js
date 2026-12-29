@@ -152,6 +152,7 @@ async function migrateAndSeed() {
       ALTER TABLE customers ADD COLUMN IF NOT EXISTS user_id UUID REFERENCES users(id) ON DELETE CASCADE;
       CREATE INDEX IF NOT EXISTS idx_items_user_id ON items(user_id);
       CREATE INDEX IF NOT EXISTS idx_items_user_barcode ON items(user_id, barcode);
+      CREATE INDEX IF NOT EXISTS idx_items_barcode ON items(barcode);
       CREATE INDEX IF NOT EXISTS idx_customers_user_id ON customers(user_id);
     `);
 
@@ -179,7 +180,7 @@ async function migrateAndSeed() {
         `INSERT INTO businesses (name, vat_registered, vat_rate_bps, prices_include_vat, invoice_code, seller_phone)
          VALUES ($1, TRUE, 1800, TRUE, 'INV', '0769084080')
          RETURNING id`,
-        ['Ventro Supermarket']
+        ['Ventro Store']
       );
       const businessId = insBiz.rows[0].id;
       const ownerHash = await bcrypt.hash('admin123', 10);

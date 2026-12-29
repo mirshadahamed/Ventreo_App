@@ -293,6 +293,22 @@ class ApiClient {
     }
   }
 
+  /// Queries the shared Ventro barcode catalog across stores so any common/local
+  /// retail item added once is recognized automatically on future scans.
+  Future<Map<String, dynamic>?> lookupCatalogBarcode(String code) async {
+    final trimmed = code.trim();
+    if (trimmed.length < 6) return null;
+    final encoded = Uri.encodeComponent(trimmed);
+    try {
+      final res = await _dio.get<Map<String, dynamic>>(
+        '/catalog/barcode/$encoded',
+      );
+      return res.data;
+    } catch (_) {
+      return null;
+    }
+  }
+
   Future<Item> createItem({
     required String name,
     required int priceCents,

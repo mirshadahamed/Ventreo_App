@@ -119,14 +119,14 @@ class _HomeShellState extends ConsumerState<HomeShell> {
                 TextField(
                   controller: nameCtrl,
                   decoration: const InputDecoration(
-                    labelText: 'Supermarket / Store Name',
+                    labelText: 'Store / Business Name',
                   ),
                 ),
                 const SizedBox(height: 10),
                 TextField(
                   controller: taglineCtrl,
                   decoration: const InputDecoration(
-                    labelText: 'Subtitle (e.g. Supermarket & Grocery)',
+                    labelText: 'Subtitle (e.g. Retail & General Store)',
                   ),
                 ),
                 const SizedBox(height: 10),

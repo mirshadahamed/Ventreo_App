@@ -8,9 +8,71 @@ import '../core/money.dart';
 import '../core/product_image_service.dart';
 import 'ui_kit.dart';
 
-/// Maps a category name to a representative icon.
+/// Maps a category name to a representative retail icon.
 IconData categoryIcon(String category) {
   final c = category.toLowerCase();
+  if (c.contains('electr') ||
+      c.contains('mobile') ||
+      c.contains('phone') ||
+      c.contains('comput') ||
+      c.contains('cable') ||
+      c.contains('batter') ||
+      c.contains('audio') ||
+      c.contains('gadget')) {
+    return Icons.devices_other_outlined;
+  }
+  if (c.contains('hardw') ||
+      c.contains('tool') ||
+      c.contains('plumb') ||
+      c.contains('paint') ||
+      c.contains('construct')) {
+    return Icons.handyman_outlined;
+  }
+  if (c.contains('station') ||
+      c.contains('book') ||
+      c.contains('office') ||
+      c.contains('pen') ||
+      c.contains('paper') ||
+      c.contains('school')) {
+    return Icons.menu_book_outlined;
+  }
+  if (c.contains('beaut') ||
+      c.contains('cosmet') ||
+      c.contains('care') ||
+      c.contains('skin') ||
+      c.contains('hair')) {
+    return Icons.spa_outlined;
+  }
+  if (c.contains('cloth') ||
+      c.contains('apparel') ||
+      c.contains('fashion') ||
+      c.contains('shoe') ||
+      c.contains('wear') ||
+      c.contains('bag')) {
+    return Icons.checkroom_outlined;
+  }
+  if (c.contains('home') ||
+      c.contains('kitchen') ||
+      c.contains('applian') ||
+      c.contains('furnit') ||
+      c.contains('light')) {
+    return Icons.chair_outlined;
+  }
+  if (c.contains('toy') ||
+      c.contains('game') ||
+      c.contains('sport') ||
+      c.contains('gift')) {
+    return Icons.toys_outlined;
+  }
+  if (c.contains('pharm') || c.contains('health') || c.contains('medic')) {
+    return Icons.medical_services_outlined;
+  }
+  if (c.contains('auto') || c.contains('car') || c.contains('motor')) {
+    return Icons.build_circle_outlined;
+  }
+  if (c.contains('clean') || c.contains('house')) {
+    return Icons.cleaning_services_outlined;
+  }
   if (c.contains('bever') || c.contains('drink') || c.contains('tea')) {
     return Icons.local_cafe_outlined;
   }
@@ -26,9 +88,6 @@ IconData categoryIcon(String category) {
   }
   if (c.contains('bak') || c.contains('bread')) {
     return Icons.bakery_dining_outlined;
-  }
-  if (c.contains('clean') || c.contains('house')) {
-    return Icons.cleaning_services_outlined;
   }
   return Icons.category_outlined;
 }
