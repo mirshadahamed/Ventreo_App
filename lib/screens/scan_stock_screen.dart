@@ -297,7 +297,6 @@ class _ScanStockScreenState extends ConsumerState<ScanStockScreen> {
     final barcodeCtrl = TextEditingController(
       text: existing?.barcode ?? initialBarcode,
     );
-    final skuCtrl = TextEditingController(text: existing?.sku ?? '');
     final categoryCtrl = TextEditingController(text: existing?.category ?? '');
     final reorderCtrl = TextEditingController(
       text: QtyHelper.format(existing?.reorderLevel ?? 5),
@@ -649,15 +648,6 @@ class _ScanStockScreenState extends ConsumerState<ScanStockScreen> {
                             ],
                           ],
                         ),
-                        if (!isEdit) ...[
-                          const SizedBox(height: 10),
-                          TextFormField(
-                            controller: skuCtrl,
-                            decoration: const InputDecoration(
-                              labelText: 'SKU (optional)',
-                            ),
-                          ),
-                        ],
                         const SizedBox(height: 6),
                         SwitchListTile(
                           contentPadding: EdgeInsets.zero,
@@ -735,7 +725,7 @@ class _ScanStockScreenState extends ConsumerState<ScanStockScreen> {
                                 price: priceCents,
                                 cost: costCents,
                                 barcode: barcodeCtrl.text.trim(),
-                                sku: isEdit ? existing.sku : skuCtrl.text.trim(),
+                                sku: isEdit ? existing.sku : '',
                                 category: categoryCtrl.text.trim(),
                                 unit: unit,
                                 stockQty: opening,
@@ -766,7 +756,6 @@ class _ScanStockScreenState extends ConsumerState<ScanStockScreen> {
                                 priceCents: priceCents,
                                 costCents: costCents,
                                 barcode: barcodeCtrl.text,
-                                sku: skuCtrl.text,
                                 category: categoryCtrl.text,
                                 unit: unit,
                                 reorderLevel: QtyHelper.round3(reorder),
